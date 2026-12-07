@@ -114,6 +114,65 @@ jobs:
           path: ${{ matrix.asset_name }}
           if-no-files-found: error
 
+  windows-installer:
+    needs: [prepare, build]
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Download Windows ZIP
+        uses: actions/download-artifact@v4
+        with:
+          name: DesktopTestTool-windows
+
+      - name: Compile Windows installer
+        shell: pwsh
+        env:
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          Expand-Archive -LiteralPath DesktopTestTool-windows.zip -DestinationPath package
+          $compiler = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          if (-not $compiler) {
+            $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            throw "Inno Setup compiler not found: $compiler"
+          }
+          & $compiler "/DBuildVersion=$env:BUILD_VERSION" installer/windows.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Test silent installation
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path 'dist/DesktopTestTool-windows-setup.exe').Path
+          $install = Start-Process -FilePath $setup -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Installer exited with code $($install.ExitCode)" }
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs\DesktopTestTool'
+          if (-not (Test-Path -LiteralPath (Join-Path $installed 'DesktopTestTool.exe') -PathType Leaf)) {
+            throw "DesktopTestTool.exe was not installed in $installed"
+          }
+          $source = (Resolve-Path package).Path
+          foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Force) {
+            $relative = [IO.Path]::GetRelativePath($source, $file.FullName)
+            $target = Join-Path $installed $relative
+            if ((Get-FileHash -LiteralPath $file.FullName).Hash -ne (Get-FileHash -LiteralPath $target).Hash) {
+              throw "Installed file differs from the Windows ZIP: $relative"
+            }
+          }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Screenshot To Word.lnk'
+          if (-not (Test-Path -LiteralPath $shortcut -PathType Leaf)) {
+            throw "Start menu shortcut not found: $shortcut"
+          }
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: DesktopTestTool-windows-installer
+          path: dist/DesktopTestTool-windows-setup.exe
+          if-no-files-found: error
+
   release:
     needs: [prepare, build]
     if: needs.prepare.outputs.release_tag != ''
