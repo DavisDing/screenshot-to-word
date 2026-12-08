@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 import unittest
 
+from PIL import Image
+
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -13,6 +15,16 @@ from scripts.check_bundle import check_contents, REQUIRED_MODULES
 
 
 class BundleChecksTests(unittest.TestCase):
+    def test_windows_installer_icon_is_ico(self):
+        installer = ROOT / "installer/windows.iss"
+        setting = next(
+            line for line in installer.read_text(encoding="utf-8").splitlines()
+            if line.startswith("SetupIconFile=")
+        )
+        icon_path = installer.parent / setting.split("=", 1)[1]
+        with Image.open(icon_path, formats=["ICO"]) as icon:
+            icon.load()
+
     def paths(self, platform: str) -> list[str]:
         prefix = "_internal/" if platform == "win32" else "Contents/Resources/"
         paths = [prefix + name for name in (
