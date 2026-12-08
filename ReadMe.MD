@@ -179,8 +179,8 @@ python scripts/check_bundle.py dist/DesktopTestTool.app
 - 分支推送、Pull Request 和手动运行会执行语法检查、服务冒烟及回归测试，并构建 Windows 和 macOS 包，上传到该次 Actions 的 artifacts。
 - 两端 ZIP 构建通过后，独立任务会复用同一次运行的 Windows ZIP，用 runner 预装的 Inno Setup 6 生成并静默安装验证 `DesktopTestTool-windows-setup.exe`。在该次运行的 Artifacts 下载 `DesktopTestTool-windows-installer`，解压后运行 EXE。安装使用当前用户的 `%LOCALAPPDATA%\Programs\DesktopTestTool`，并创建开始菜单快捷方式。
 - 发布入口有两种：推送 `v0.0.37` 这样的版本标签；或在 Actions → Build Desktop Apps and Release → Run workflow 选择默认分支，并填写 `release_tag`（例如 `v0.0.37`）。手动输入留空时只构建 artifacts。版本号支持 `v1.0.0-rc.1` 形式的预发布后缀。
-- Release 等待两端测试、构建及 artifact 上传均成功后，附带 Windows 和 macOS 的 ZIP 发布。手动发布会在构建的精确提交上创建指定标签；若同名标签指向其他提交则失败，避免把不同提交的包挂到同一版本。请为新版本使用未发布过的版本号。
-- 正式构建的应用版本与 Release 标签一致，其他构建使用 `dev-<提交短 SHA>`。工作流不会为普通分支推送自动生成版本号。Release 会附带两份 ZIP 的 `SHA256SUMS.txt`。
+- Release 等待两端 ZIP 和 Windows EXE 安装包验证、上传成功后，将三个文件一起发布，并附带覆盖三个文件的 `SHA256SUMS.txt`。手动发布会在构建的精确提交上创建指定标签；若同名标签指向其他提交则失败，避免把不同提交的包挂到同一版本。请为新版本使用未发布过的版本号。
+- 正式构建的应用版本与 Release 标签一致，其他构建使用 `dev-<提交短 SHA>`。工作流不会为普通分支推送自动生成版本号。
 - 构建后先执行成品模块与资源检查，通过后才压缩、上传 artifact；检查失败会阻止发布。
 
 ## 版本与日志

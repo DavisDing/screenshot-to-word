@@ -1,6 +1,7 @@
 """Exercise the real release shell in an isolated repo with a recording gh stub."""
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +12,11 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = (
+    "DesktopTestTool-windows-setup.exe",
+    "DesktopTestTool-windows.zip",
+    "DesktopTestTool-macos.zip",
+)
 
 
 @unittest.skipUnless(sys.platform != "win32" and shutil.which("bash") and shutil.which("git"), "release shell runs on POSIX")
@@ -23,10 +29,10 @@ class PublishReleaseTests(unittest.TestCase):
         self.git("-c", "user.name=Synthetic Test", "-c", "user.email=synthetic@example.invalid",
                  "commit", "--allow-empty", "-m", "isolated synthetic commit", "-q")
         self.sha = self.git("rev-parse", "HEAD").strip()
-        assets = self.base / "release-assets"
-        assets.mkdir()
-        for platform in ("windows", "macos"):
-            (assets / f"DesktopTestTool-{platform}.zip").write_bytes(b"synthetic package for isolated test")
+        self.assets = self.base / "release-assets"
+        self.assets.mkdir()
+        for package in PACKAGES:
+            (self.assets / package).write_bytes(f"synthetic package: {package}".encode())
         self.recording = self.base / "gh-args.txt"
         bin_path = self.base / "bin"
         bin_path.mkdir()
@@ -44,17 +50,20 @@ class PublishReleaseTests(unittest.TestCase):
         return subprocess.run(["bash", str(ROOT / "scripts/publish_release.sh")], cwd=self.base,
                               env=self.environment, text=True, capture_output=True, timeout=15)
 
-    def test_new_release_supplies_both_packages_and_exact_commit(self):
+    def test_new_release_supplies_all_packages_and_exact_commit(self):
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
         arguments = self.recording.read_text().splitlines()
         self.assertEqual(arguments[:3], ["release", "create", "v0.0.37"])
-        self.assertIn("release-assets/DesktopTestTool-windows.zip", arguments)
-        self.assertIn("release-assets/DesktopTestTool-macos.zip", arguments)
-        self.assertIn("release-assets/SHA256SUMS.txt", arguments)
-        manifest = (self.base / "release-assets/SHA256SUMS.txt").read_text()
-        self.assertIn("DesktopTestTool-windows.zip", manifest)
-        self.assertIn("DesktopTestTool-macos.zip", manifest)
+        self.assertCountEqual(
+            arguments[3:arguments.index("--target")],
+            [f"release-assets/{name}" for name in (*PACKAGES, "SHA256SUMS.txt")],
+        )
+        manifest = (self.assets / "SHA256SUMS.txt").read_text().splitlines()
+        self.assertCountEqual(manifest, [
+            f"{hashlib.sha256((self.assets / name).read_bytes()).hexdigest()}  {name}"
+            for name in PACKAGES
+        ])
         self.assertEqual(arguments[arguments.index("--target") + 1], self.sha)
 
     def test_wrong_commit_tag_stops_before_publishing(self):
@@ -67,14 +76,26 @@ class PublishReleaseTests(unittest.TestCase):
         self.assertIn("different commit", result.stderr)
         self.assertFalse(self.recording.exists())
 
-    def test_matching_tag_and_missing_package(self):
+    def test_matching_tag_can_be_published(self):
         self.git("tag", "v0.0.37")
         result = self.publish()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.recording.unlink()
-        (self.base / "release-assets/DesktopTestTool-macos.zip").unlink()
-        self.assertNotEqual(self.publish().returncode, 0)
-        self.assertFalse(self.recording.exists())
+
+    def test_missing_or_empty_package_blocks_release(self):
+        for name in PACKAGES:
+            path = self.assets / name
+            content = path.read_bytes()
+            for empty in (False, True):
+                with self.subTest(package=name, empty=empty):
+                    if empty:
+                        path.write_bytes(b"")
+                    else:
+                        path.unlink()
+                    result = self.publish()
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+                    self.assertFalse(self.recording.exists())
+                    path.write_bytes(content)
 
 
 if __name__ == "__main__":
