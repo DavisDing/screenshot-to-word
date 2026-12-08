@@ -4,19 +4,28 @@ set -euo pipefail
 : "${RELEASE_TAG:?Release tag is required}"
 : "${RELEASE_SHA:?Release commit is required}"
 
-test -s release-assets/DesktopTestTool-windows.zip
-test -s release-assets/DesktopTestTool-macos.zip
+packages=(
+  DesktopTestTool-windows-setup.exe
+  DesktopTestTool-windows.zip
+  DesktopTestTool-macos.zip
+)
+for package in "${packages[@]}"; do
+  if [ ! -f "release-assets/$package" ] || [ ! -s "release-assets/$package" ]; then
+    echo "Missing or empty release package: $package" >&2
+    exit 1
+  fi
+done
 
 (
   cd release-assets
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum DesktopTestTool-windows.zip DesktopTestTool-macos.zip > SHA256SUMS.txt
+    sha256sum "${packages[@]}" > SHA256SUMS.txt
   else
-    shasum -a 256 DesktopTestTool-windows.zip DesktopTestTool-macos.zip > SHA256SUMS.txt
+    shasum -a 256 "${packages[@]}" > SHA256SUMS.txt
   fi
 )
 
-# An existing version must identify the exact commit used for both builds.
+# An existing version must identify the exact commit used for every package.
 if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
   if [ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" != "$RELEASE_SHA" ]; then
     echo "Release tag $RELEASE_TAG points to a different commit" >&2
@@ -25,8 +34,7 @@ if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
 fi
 
 gh release create "$RELEASE_TAG" \
-  release-assets/DesktopTestTool-windows.zip \
-  release-assets/DesktopTestTool-macos.zip \
+  "${packages[@]/#/release-assets/}" \
   release-assets/SHA256SUMS.txt \
   --target "$RELEASE_SHA" \
   --title "Release $RELEASE_TAG" \
