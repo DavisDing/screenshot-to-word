@@ -10,6 +10,7 @@ DefaultDirName={localappdata}\Programs\DesktopTestTool
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+SetupArchitecture=x64
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 SetupIconFile=setup.ico

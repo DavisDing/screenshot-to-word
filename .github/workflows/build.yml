@@ -26,7 +26,7 @@ jobs:
       release_tag: ${{ steps.metadata.outputs.release_tag }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Resolve build version and release intent
         id: metadata
@@ -39,10 +39,17 @@ jobs:
         run: python3 scripts/prepare_build.py
 
   build:
+    name: Build ${{ matrix.os }} (Python ${{ matrix.runtime.python }})
     needs: prepare
     strategy:
       fail-fast: false
       matrix:
+        os: [windows-latest, macos-latest]
+        runtime:
+          - python: '3.14.11'
+            upload: true
+          - python: '3.15.3'
+            upload: false
         include:
           - os: windows-latest
             artifact_name: DesktopTestTool-windows
@@ -55,17 +62,21 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7.1.0
         with:
-          python-version: '3.12'
+          python-version: ${{ matrix.runtime.python }}
+          pip-version: '26.3.1'
 
       - name: Install dependencies
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          python --version
+          python -m pip install -r requirements.txt
+          python -m pip check
+          python -m pip list
 
       - name: Write application version
         shell: bash
@@ -87,7 +98,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --clean DesktopTestTool.spec
+          python -m PyInstaller --noconfirm --clean DesktopTestTool.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/check_bundle.py dist/DesktopTestTool
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -101,14 +112,15 @@ jobs:
         shell: bash
         run: |
           python scripts/make_icns.py icon.ico icon.icns
-          pyinstaller --noconfirm --clean DesktopTestTool.spec
+          python -m PyInstaller --noconfirm --clean DesktopTestTool.spec
           python scripts/check_bundle.py dist/DesktopTestTool.app
           mkdir -p package/excel_input package/word_output package/logs
           cp -R dist/DesktopTestTool.app package/DesktopTestTool.app
           ditto -c -k --sequesterRsrc --keepParent package "${{ matrix.asset_name }}"
 
       - name: Upload workflow artifact
-        uses: actions/upload-artifact@v4
+        if: matrix.runtime.upload
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ matrix.asset_name }}
@@ -120,10 +132,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Download Windows ZIP
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: DesktopTestTool-windows
 
@@ -133,12 +145,26 @@ jobs:
           BUILD_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           Expand-Archive -LiteralPath DesktopTestTool-windows.zip -DestinationPath package
-          $compiler = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
-          if (-not $compiler) {
-            $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          $version = '7.1.1'
+          $tag = $version.Replace('.', '_')
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-${tag}/innosetup-$version-x64.exe"
+          $expectedHash = '8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0'
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup.exe'
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $expectedHash) {
+            throw 'Inno Setup installer SHA-256 mismatch'
           }
-          if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
-            throw "Inno Setup compiler not found: $compiler"
+          if ((Get-AuthenticodeSignature -LiteralPath $installer).Status -ne 'Valid') {
+            throw 'Invalid Inno Setup installer signature'
+          }
+          $directory = Join-Path $env:RUNNER_TEMP 'InnoSetup'
+          $options = '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="{0}"' -f $directory
+          $process = Start-Process -FilePath $installer -ArgumentList $options -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup install failed with code $($process.ExitCode)" }
+          $compiler = Join-Path $directory 'ISCC.exe'
+          $actual = & $compiler --version
+          if ($LASTEXITCODE -ne 0 -or ($actual -split '\s+')[0] -ne $version) {
+            throw "Expected Inno Setup $version, found $actual"
           }
           & $compiler "/DBuildVersion=$env:BUILD_VERSION" installer/windows.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -167,7 +193,7 @@ jobs:
           }
 
       - name: Upload Windows installer
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: DesktopTestTool-windows-installer
           path: dist/DesktopTestTool-windows-setup.exe
@@ -184,25 +210,25 @@ jobs:
       contents: write
     steps:
       - name: Checkout release commit and tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           ref: ${{ github.sha }}
 
       - name: Download Windows package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: DesktopTestTool-windows
           path: release-assets
 
       - name: Download macOS package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: DesktopTestTool-macos
           path: release-assets
 
       - name: Download Windows installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           name: DesktopTestTool-windows-installer
           path: release-assets

@@ -216,6 +216,7 @@ class ControlWindow(QDialog):
         self._set_field("step", item.step_name)
         self._set_field("desc", item.step_description)
         self._set_field("expected", item.expected_result)
+        self.finish_btn.setText("下一条")
         self.finish_btn.setEnabled(False)
         self.adjustSize()
         self._move_to_bottom_right()
@@ -254,8 +255,7 @@ class ControlWindow(QDialog):
             if result == QDialog.DialogCode.Accepted and annotator.result_path:
                 self.last_image = annotator.result_path
                 self.logger.log(f"[标注] 标注完成：{self.last_image}")
-                if self._save_current_result(item, self.last_image):
-                    self.finish_btn.setEnabled(True)
+                self._save_current_result(item, self.last_image)
             else:
                 self.logger.log("[标注] 用户取消标注")
         except Exception as exc:
@@ -267,23 +267,33 @@ class ControlWindow(QDialog):
         QTimer.singleShot(0, self._restore_panel)
 
     def _save_current_result(self, item: TestItem, image_path: Path) -> bool:
+        self.last_image = image_path
+        report_path = None
         try:
+            self.excel_service.validate_for_save()
             image_digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
             operation_id = hashlib.sha256(
                 f"{item.sheet_name}\0{item.row_index}\0{item.case_name}\0{item.checkpoint}\0{image_digest}".encode("utf-8")
             ).hexdigest()
-            self.word_service.add_image(
+            report_path = self.word_service.add_image(
                 item.case_name, item.checkpoint, image_path, item.step_note(),
                 sheet_name=item.sheet_name, operation_id=operation_id,
             )
             self.excel_service.mark_executed([item.row_index], sheet_name=item.sheet_name or None)
         except Exception as exc:
-            QMessageBox.critical(self, "保存失败", str(exc))
-            self.logger.log(f"[错误] 保存当前用例失败：{exc}")
+            message = str(exc)
+            if report_path is not None:
+                message = f"Word 报告已保存：{report_path}\nExcel 回写失败，请修复问题后重试。\n\n{exc}"
+            QMessageBox.critical(self, "保存失败", message)
+            self.logger.log(f"[错误] 保存当前用例失败：{message}")
             self.current_saved = False
+            self.finish_btn.setText("重试保存")
+            self.finish_btn.setEnabled(self.last_image is not None)
             return False
         self.current_saved = True
         self._image_pending_cleanup = image_path.parent == self.screenshot_service.temp_dir
+        self.finish_btn.setText("下一条")
+        self.finish_btn.setEnabled(True)
         self.logger.log(f"[完成] 当前用例已自动写入 Word 并回写 Excel：{item.display_title}")
         return True
 

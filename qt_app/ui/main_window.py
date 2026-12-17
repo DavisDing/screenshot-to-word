@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from qt_app.services.logger import AppLogger
-from qt_app.services.paths import ensure_app_dirs
+from qt_app.services.paths import ensure_app_dirs, get_temp_dir
 from qt_app.ui.icons import app_icon
 from qt_app.version import VERSION_LABEL
 
@@ -205,7 +205,7 @@ class MainWindow(QMainWindow):
             from qt_app.services.word_service import WordService
 
             self.excel_service = ExcelService(self.logger)
-            self.screenshot_service = ScreenshotService(self.base_path / "Temp", self.logger)
+            self.screenshot_service = ScreenshotService(get_temp_dir(self.base_path), self.logger)
             self.word_service = WordService(self.base_path / "word_output", self.logger)
         finally:
             self.start_btn.setEnabled(True)

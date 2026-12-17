@@ -6,14 +6,14 @@ import threading
 import traceback
 from pathlib import Path
 
-from qt_app.services.paths import ensure_app_dirs, get_base_path
+from qt_app.services.paths import ensure_app_dirs, get_base_path, get_log_dir
 from qt_app.version import APP_VERSION
 
 APP_TITLE = "Screenshot To Word"
 
 
 def write_crash_log(base_path: Path, exc: BaseException) -> Path:
-    log_dir = base_path / "logs"
+    log_dir = get_log_dir(base_path)
     log_dir.mkdir(parents=True, exist_ok=True)
     crash_path = log_dir / "crash.log"
     with crash_path.open("a", encoding="utf-8") as f:
@@ -25,8 +25,16 @@ def write_crash_log(base_path: Path, exc: BaseException) -> Path:
 
 def main() -> int:
     base_path = get_base_path()
-    os.chdir(base_path)
-    ensure_app_dirs(base_path)
+    try:
+        ensure_app_dirs(base_path)
+        os.chdir(base_path)
+    except Exception as exc:
+        try:
+            crash_path = write_crash_log(base_path, exc)
+        except Exception:
+            crash_path = get_log_dir(base_path) / "crash.log"
+        print(f"启动失败，请检查数据目录权限。详情见：{crash_path}", file=sys.stderr)
+        return 1
 
     try:
         from PySide6.QtWidgets import QApplication, QMessageBox
@@ -46,7 +54,7 @@ def main() -> int:
     if not icon.isNull():
         app.setWindowIcon(icon)
     app.setStyleSheet(APP_QSS)
-    logger = AppLogger(base_path / "logs" / "output.log")
+    logger = AppLogger(get_log_dir(base_path) / "output.log")
 
     def report_unhandled(exc_type, exc_value, exc_traceback) -> None:
         details = "".join(traceback.format_exception(exc_type, exc_value, exc_traceback))

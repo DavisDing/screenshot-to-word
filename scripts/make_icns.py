@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
@@ -20,12 +21,6 @@ def main() -> int:
     if not iconutil:
         raise RuntimeError("iconutil is required on macOS to create .icns files")
 
-    iconset = dst.with_suffix(".iconset")
-    if iconset.exists():
-        shutil.rmtree(iconset)
-    iconset.mkdir(parents=True)
-
-    image = Image.open(src).convert("RGBA")
     variants = [
         (16, "icon_16x16.png"),
         (32, "icon_16x16@2x.png"),
@@ -38,12 +33,17 @@ def main() -> int:
         (512, "icon_512x512.png"),
         (1024, "icon_512x512@2x.png"),
     ]
-    for size, name in variants:
-        resized = image.resize((size, size), Image.Resampling.LANCZOS)
-        resized.save(iconset / name)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=dst.parent) as directory:
+        iconset = Path(directory) / "icon.iconset"
+        iconset.mkdir()
+        # The project icon contains PNG data despite its .ico suffix.
+        with Image.open(src) as source:
+            image = source.convert("RGBA")
+        for size, name in variants:
+            image.resize((size, size), Image.Resampling.LANCZOS).save(iconset / name)
 
-    subprocess.run([iconutil, "-c", "icns", str(iconset), "-o", str(dst)], check=True)
-    shutil.rmtree(iconset)
+        subprocess.run([iconutil, "-c", "icns", str(iconset), "-o", str(dst)], check=True)
     print(dst)
     return 0
 

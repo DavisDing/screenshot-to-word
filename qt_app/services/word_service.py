@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+import os
 import re
 from tempfile import NamedTemporaryFile
+import threading
+import time
 import unicodedata
 from pathlib import Path
+from typing import Iterator
 
 INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]+')
+_OUTPUT_LOCKS_GUARD = threading.Lock()
+_OUTPUT_LOCKS: dict[str, threading.RLock] = {}
 
 
 class WordService:
@@ -19,11 +26,62 @@ class WordService:
         self, case_name: str, checkpoint: str, image_path: Path, step_note: str = "",
         *, sheet_name: str = "", operation_id: str = "",
     ) -> Path:
+        with self._lock_output_directory():
+            return self._add_image_locked(
+                case_name,
+                checkpoint,
+                image_path,
+                step_note,
+                sheet_name=sheet_name,
+                operation_id=operation_id,
+            )
+
+    @contextmanager
+    def _lock_output_directory(self) -> Iterator[None]:
+        lock_path = self.output_dir / ".screenshot-to-word.lock"
+        lock_key = str(self.output_dir.resolve())
+        with _OUTPUT_LOCKS_GUARD:
+            thread_lock = _OUTPUT_LOCKS.setdefault(lock_key, threading.RLock())
+
+        with thread_lock:
+            with lock_path.open("a+b") as lock_file:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock_file.seek(0, os.SEEK_END)
+                    if lock_file.tell() == 0:
+                        lock_file.write(b"\0")
+                        lock_file.flush()
+                    lock_file.seek(0)
+                    deadline = time.monotonic() + 60
+                    while True:
+                        try:
+                            msvcrt.locking(lock_file.fileno(), msvcrt.LK_NBLCK, 1)
+                            break
+                        except OSError:
+                            if time.monotonic() >= deadline:
+                                raise TimeoutError("等待 Word 报告目录锁定超时")
+                            time.sleep(0.05)
+                    unlock = lambda: msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                    unlock = lambda: fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+                try:
+                    yield
+                finally:
+                    unlock()
+
+    def _add_image_locked(
+        self, case_name: str, checkpoint: str, image_path: Path, step_note: str = "",
+        *, sheet_name: str = "", operation_id: str = "",
+    ) -> Path:
         # Lazy import: python-docx is only needed when the user actually finishes a screenshot.
         from docx import Document
         from docx.shared import Mm
 
-        doc_path, doc = self._resolve_report(case_name, sheet_name=sheet_name)
+        doc_path, doc, original_signature = self._resolve_report(case_name, sheet_name=sheet_name)
         if doc is not None:
             self.logger.log(f"打开已有 Word 报告：{doc_path}")
         else:
@@ -60,7 +118,13 @@ class WordService:
             with NamedTemporaryFile(dir=self.output_dir, prefix=".screenshot-word-", suffix=".docx", delete=False) as temporary:
                 temporary_path = Path(temporary.name)
             doc.save(str(temporary_path))
-            temporary_path.replace(doc_path)
+            if original_signature is not None:
+                self._check_report_unchanged(doc_path, original_signature)
+                temporary_path.replace(doc_path)
+            else:
+                # Create the chosen name only if it is still free. The hard link
+                # is atomic on the same filesystem as the temporary document.
+                os.link(temporary_path, doc_path)
         finally:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
@@ -102,10 +166,12 @@ class WordService:
             if len(paths) != 1 or not paths[0].is_file():
                 continue
             try:
+                signature = self._report_signature(paths[0])
                 doc = Document(str(paths[0]))
             except Exception:
                 # An unreadable/foreign file must never be overwritten or appended to.
                 continue
+            self._check_report_unchanged(paths[0], signature)
             stored_identity = doc.core_properties.identifier
             if stored_identity:
                 matches_case = stored_identity == identity
@@ -120,12 +186,25 @@ class WordService:
                 )
                 matches_case = heading == case_name
             if matches_case:
-                return paths[0], doc
+                return paths[0], doc, signature
 
         index = 0
         while self._filename_key(candidate(index)) in existing:
             index += 1
-        return self.output_dir / candidate(index), None
+        return self.output_dir / candidate(index), None, None
+
+    @staticmethod
+    def _report_signature(path: Path) -> tuple[int, int, int, int]:
+        stat = path.stat()
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+    def _check_report_unchanged(self, path: Path, expected: tuple[int, int, int, int]) -> None:
+        try:
+            current = self._report_signature(path)
+        except FileNotFoundError as exc:
+            raise OSError("Word 报告已被移动或删除，请重新保存") from exc
+        if current != expected:
+            raise OSError("Word 报告已被其他程序修改，请重新保存")
 
     @staticmethod
     def _filename_key(name: str) -> str:

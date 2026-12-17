@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -178,6 +179,28 @@ class WordReportRegressionTests(unittest.TestCase):
         self.assertEqual(path, retry)
         self.assertEqual(len(doc.inline_shapes), 1)
         self.assertEqual(doc.inline_shapes[0]._inline.docPr.get("descr"), "screenshot-to-word-entry:stable-operation")
+
+    def test_concurrent_services_append_without_losing_report_entries(self) -> None:
+        def append(index: int) -> Path:
+            return WordService(self.output, self.logger).add_image(
+                "并发用例", "同一验证点", self.image, f"步骤{index}",
+                sheet_name="Web", operation_id=f"concurrent-{index}",
+            )
+
+        with ThreadPoolExecutor(max_workers=8) as workers:
+            paths = list(workers.map(append, range(12)))
+
+        self.assertEqual(len(set(paths)), 1)
+        doc = Document(paths[0])
+        self.assertEqual(len(doc.inline_shapes), 12)
+        self.assertEqual(
+            [p.text for p in doc.paragraphs].count("验证点：同一验证点"),
+            1,
+        )
+        self.assertEqual(
+            {p.text for p in doc.paragraphs if p.text.startswith("步骤")},
+            {f"步骤{index}" for index in range(12)},
+        )
 
     def test_repeated_checkpoint_images_stay_before_next_checkpoint(self) -> None:
         service = WordService(self.output, self.logger)

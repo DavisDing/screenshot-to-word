@@ -20,20 +20,22 @@
 
 ## 运行环境
 
-- Python 3.12（当前构建验证版本）
+- 正式打包使用 Python 3.14.11，CI 同时用 Python 3.15.3 做兼容性构建。
 - Windows 或 macOS
 
-主要依赖：PySide6、openpyxl、python-docx、Pillow 和 PyInstaller。完整版本要求见 [requirements.txt](/Volumes/DingHao_UP/screenshot-to-word/requirements.txt)。
+[requirements.txt](requirements.txt) 固定了 PySide6、openpyxl、python-docx、Pillow、lxml、PyInstaller 和 pyinstaller-hooks-contrib 的版本。
 
 > macOS 首次使用截图功能时，可能需要在“系统设置 → 隐私与安全性 → 屏幕录制”中允许该应用截图。
 
 ## 安装与启动
 
-在项目目录执行：
+在项目目录激活使用 Python 3.14.11 创建的虚拟环境，先核对解释器，再安装依赖并启动应用。
 
 ```bash
-python -m pip install --upgrade pip
+python --version
+python -m pip install --upgrade pip==26.3.1
 python -m pip install -r requirements.txt
+python -m pip check
 python main.py
 ```
 
@@ -176,8 +178,8 @@ python scripts/check_bundle.py dist/DesktopTestTool.app
 
 ## CI 与发布
 
-- 分支推送、Pull Request 和手动运行会执行语法检查、服务冒烟及回归测试，并构建 Windows 和 macOS 包，上传到该次 Actions 的 artifacts。
-- 两端 ZIP 构建通过后，独立任务会复用同一次运行的 Windows ZIP，用 runner 预装的 Inno Setup 6 生成并静默安装验证 `DesktopTestTool-windows-setup.exe`。在该次运行的 Artifacts 下载 `DesktopTestTool-windows-installer`，解压后运行 EXE。安装使用当前用户的 `%LOCALAPPDATA%\Programs\DesktopTestTool`，并创建开始菜单快捷方式。
+- 分支推送、Pull Request 和手动运行都会在 Windows 和 macOS 上分别用两个 Python 版本安装依赖、运行测试、打包并检查成品。只有 Python 3.14.11 上传 ZIP，四组构建全部通过后才生成 Windows 安装包。
+- 两端 ZIP 构建通过后，独立任务会复用同一次运行的 Windows ZIP，在 Windows runner 临时目录下载 Inno Setup 7.1.1 x64，校验 SHA-256 和数字签名，安装后核对编译器版本，再生成并静默安装验证 `DesktopTestTool-windows-setup.exe`。在该次运行的 Artifacts 下载 `DesktopTestTool-windows-installer`，解压后运行 EXE。安装使用当前用户的 `%LOCALAPPDATA%\Programs\DesktopTestTool`，并创建开始菜单快捷方式。
 - 发布入口有两种：推送 `v0.0.37` 这样的版本标签；或在 Actions → Build Desktop Apps and Release → Run workflow 选择默认分支，并填写 `release_tag`（例如 `v0.0.37`）。手动输入留空时只构建 artifacts。版本号支持 `v1.0.0-rc.1` 形式的预发布后缀。
 - Release 等待两端 ZIP 和 Windows EXE 安装包验证、上传成功后，将三个文件一起发布，并附带覆盖三个文件的 `SHA256SUMS.txt`。手动发布会在构建的精确提交上创建指定标签；若同名标签指向其他提交则失败，避免把不同提交的包挂到同一版本。请为新版本使用未发布过的版本号。
 - 正式构建的应用版本与 Release 标签一致，其他构建使用 `dev-<提交短 SHA>`。工作流不会为普通分支推送自动生成版本号。

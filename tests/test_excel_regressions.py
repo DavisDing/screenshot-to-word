@@ -388,28 +388,39 @@ class ExcelRegressionTests(unittest.TestCase):
         self.assertIsNotNone(root.find("{*}extLst/{*}ext/{urn:test-extension}unchanged"))
         self.assertEqual([c.get("r") for c in root.find("{*}sheetData/{*}row")], ["A2", "F2", "G2"])
 
-    def test_status_patch_handles_merged_results_and_missing_sheet_without_touching_source(self) -> None:
-        path = self.base / "merged_result.xlsx"
-        make_workbook(path, [["登录", "成功", "步骤1", "", "", ""],
-                             [None, None, "步骤2", "", "", ""]])
+    def test_merged_result_cells_are_rejected_without_touching_source(self) -> None:
+        for index, region in enumerate(("F2:F3", "E2:F2", "F2:G2")):
+            with self.subTest(region=region):
+                path = self.base / f"merged_result_{index}.xlsx"
+                make_workbook(path, [["登录", "成功", "步骤1", "", "首页", ""],
+                                     [None, None, "步骤2", "", "完成", ""]])
+                workbook = load_workbook(path)
+                workbook.active.merge_cells(region)
+                workbook.save(path)
+                workbook.close()
+                original = path.read_bytes()
+
+                with self.assertRaisesRegex(ValueError, region.replace(":", r"\:")):
+                    self.excel.load(path, MAPPING)
+
+                self.assertEqual(path.read_bytes(), original)
+                self.assertIsNone(self.excel.workbook)
+                self.assertEqual(list(self.base.glob(".screenshot-word-*")), [])
+
+    def test_missing_sheet_after_load_fails_without_touching_source(self) -> None:
+        path = self.base / "renamed_sheet.xlsx"
+        make_workbook(path, [["登录", "成功", "步骤1", "", "", ""]])
+        self.excel.load(path, MAPPING)
         workbook = load_workbook(path)
-        workbook.active.merge_cells("F2:F3")
+        workbook.active.title = "已更名"
         workbook.save(path)
         workbook.close()
-        self.excel.load(path, MAPPING)
-        self.excel.mark_executed([3])
-        saved = load_workbook(path)
-        try:
-            self.assertEqual(saved.active["F2"].value, "已执行")
-            self.assertIsNone(saved.active["F3"].value)
-            saved.active.title = "已更名"
-            saved.save(path)
-        finally:
-            saved.close()
         original = path.read_bytes()
+
         with self.assertRaisesRegex(ValueError, "工作表已变化"):
             self.excel.mark_executed([2])
         self.assertEqual(path.read_bytes(), original)
+        self.assertIsNone(self.excel.sheet["F2"].value)
         self.assertEqual(list(self.base.glob(".screenshot-word-*")), [])
 
     def test_external_save_during_status_write_is_preserved_and_retry_succeeds(self) -> None:
@@ -417,6 +428,7 @@ class ExcelRegressionTests(unittest.TestCase):
         make_workbook(path, [["登录", "成功", "步骤1", "", "", ""]])
         self.excel.load(path, MAPPING)
         external_bytes = None
+        stat_calls = 0
         external = self.base / "external.xlsx"
         workbook = load_workbook(path)
         workbook.active["H8"] = "外部新备注"
@@ -425,8 +437,10 @@ class ExcelRegressionTests(unittest.TestCase):
         original_stat = Path.stat
 
         def save_before_stat(current_path, *args, **kwargs):
-            nonlocal external_bytes
-            if current_path == path and external_bytes is None:
+            nonlocal external_bytes, stat_calls
+            if current_path == path:
+                stat_calls += 1
+            if current_path == path and stat_calls == 3 and external_bytes is None:
                 # Inject after ZIP reading closes its file handles, before the
                 # optimistic concurrency check. Windows prohibits replacing
                 # the source while it is still open during copyfileobj.
@@ -448,6 +462,48 @@ class ExcelRegressionTests(unittest.TestCase):
         finally:
             saved.close()
 
+    def test_external_row_reordering_rejects_stale_execution_queue(self) -> None:
+        path = self.base / "reordered.xlsx"
+        make_workbook(path, [
+            ["登录", "登录成功", "步骤1", "打开页面", "出现表单", ""],
+            ["支付", "支付成功", "步骤1", "提交订单", "出现订单", ""],
+        ])
+        self.excel.load(path, MAPPING)
+        workbook = load_workbook(path)
+        sheet = workbook.active
+        first = [sheet.cell(2, column).value for column in range(1, 7)]
+        second = [sheet.cell(3, column).value for column in range(1, 7)]
+        for column, value in enumerate(second, 1):
+            sheet.cell(2, column).value = value
+        for column, value in enumerate(first, 1):
+            sheet.cell(3, column).value = value
+        workbook.save(path)
+        workbook.close()
+        external_bytes = path.read_bytes()
+
+        with self.assertRaisesRegex(ValueError, "数据或合并结构已变化"):
+            self.excel.mark_executed([2])
+
+        self.assertEqual(path.read_bytes(), external_bytes)
+        self.assertIsNone(self.excel.sheet["F2"].value)
+        self.assertEqual(list(self.base.glob(".screenshot-word-*")), [])
+
+    def test_external_mapped_column_movement_rejects_old_mapping(self) -> None:
+        path = self.base / "moved_column.xlsx"
+        make_workbook(path, [["登录", "成功", "步骤1", "", "", ""]])
+        self.excel.load(path, MAPPING)
+        workbook = load_workbook(path)
+        workbook.active.insert_cols(6)
+        workbook.save(path)
+        workbook.close()
+        external_bytes = path.read_bytes()
+
+        with self.assertRaisesRegex(ValueError, "数据或合并结构已变化"):
+            self.excel.mark_executed([2])
+
+        self.assertEqual(path.read_bytes(), external_bytes)
+        self.assertIsNone(self.excel.sheet["F2"].value)
+
     def test_changed_merged_result_layout_fails_before_replacing_source(self) -> None:
         path = self.base / "changed_merge.xlsx"
         make_workbook(path, [["登录", "成功", "步骤1", "", "", ""],
@@ -458,7 +514,7 @@ class ExcelRegressionTests(unittest.TestCase):
         workbook.save(path)
         workbook.close()
         original = path.read_bytes()
-        with self.assertRaisesRegex(ValueError, "合并单元格已变化"):
+        with self.assertRaisesRegex(ValueError, "合并结构已变化"):
             self.excel.mark_executed([3])
         self.assertEqual(path.read_bytes(), original)
         self.assertIsNone(self.excel.sheet["F3"].value)
@@ -481,6 +537,20 @@ class ExcelRegressionTests(unittest.TestCase):
         self.assertEqual([item.row_index for item in items], [2, 4])
         self.assertEqual([item.step_name for item in items], ["步骤1", "步骤2"])
         self.assertTrue(all(item.case_name == "登录" and item.checkpoint == "成功" for item in items))
+
+    def test_far_formatting_only_cell_does_not_expand_data_scan(self) -> None:
+        path = self.base / "formatted_tail.xlsx"
+        make_workbook(path, [["登录", "成功", "步骤1", "", "", ""]])
+        workbook = load_workbook(path)
+        workbook.active["XFD1048576"].fill = PatternFill(fill_type="solid", fgColor="FFFF00")
+        workbook.save(path)
+        workbook.close()
+
+        preview = self.excel.preview(path)
+        self.assertEqual(preview.header_row, 1)
+        self.assertEqual([item.header for item in preview.columns], HEADERS)
+        items = self.excel.load(path, MAPPING)
+        self.assertEqual([item.row_index for item in items], [2])
 
     def test_merged_blank_rows_are_skipped_but_real_steps_keep_inheritance(self) -> None:
         path = self.base / "merged_rows.xlsx"

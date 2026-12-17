@@ -65,6 +65,9 @@ class ExcelService:
         self._merged_parent_cache: Dict[Tuple[int, int], Tuple[int, int]] = {}
         self.version = "基础版"
         self._sheet_mappings: Dict[str, Dict[str, Optional[str]]] = {}
+        self._loaded_signature: Optional[Tuple[int, int, int, int]] = None
+        self._loaded_mapped_state = None
+        self._all_sheets_mapped = False
 
     def preview(self, file_path: Path) -> ExcelPreview:
         file_path = Path(file_path)
@@ -90,7 +93,10 @@ class ExcelService:
 
     @staticmethod
     def _has_content(ws: Worksheet) -> bool:
-        return any(str(value).strip() for row in ws.iter_rows(values_only=True) for value in row if value is not None)
+        return any(
+            cell.value is not None and str(cell.value).strip()
+            for cell in ws._cells.values()
+        )
 
     def load(self, file_path: Path, mapping_by_role: Dict[str, Optional[str]]) -> List[TestItem]:
         """Compatibility entry point for a single table, always on the first worksheet."""
@@ -102,11 +108,14 @@ class ExcelService:
     def _load(self, file_path: Path, *, mapping_by_role=None, mappings_by_sheet=None) -> List[TestItem]:
         self.close()
         self.file_path = Path(file_path)
+        initial_signature = self._stat_signature(self.file_path.stat())
         self.workbook = load_workbook(self.file_path, keep_vba=self.file_path.suffix.lower() == ".xlsm")
         try:
             if mappings_by_sheet is None:
+                self._all_sheets_mapped = False
                 self._sheet_mappings = {self.workbook.worksheets[0].title: dict(mapping_by_role)}
             else:
+                self._all_sheets_mapped = True
                 names = [ws.title for ws in self.workbook.worksheets if self._has_content(ws)]
                 if set(names) != set(mappings_by_sheet):
                     raise ValueError("Excel 工作表已变化，请重新确认每张工作表的列映射")
@@ -117,6 +126,11 @@ class ExcelService:
                 items.extend(self._iter_pending_items())
             if self._sheet_mappings:
                 self._select_sheet(next(iter(self._sheet_mappings)))
+            final_signature = self._stat_signature(self.file_path.stat())
+            if initial_signature != final_signature:
+                raise OSError("Excel 在加载期间已被其他程序修改，请重新加载")
+            self._loaded_signature = final_signature
+            self._loaded_mapped_state = self._capture_mapped_state(self.workbook)
         except Exception:
             self.close()
             raise
@@ -141,6 +155,13 @@ class ExcelService:
             readable = "、".join(missing)
             raise ValueError(f"Excel 缺少必要列映射：{readable}（工作表：{name}）")
 
+        result_col = self.column_map[ROLE_RESULT]
+        for merged_range in self.sheet.merged_cells.ranges:
+            if merged_range.max_row > self.header_row and merged_range.min_col <= result_col <= merged_range.max_col:
+                raise ValueError(
+                    f"测试结果列不能包含合并单元格：{merged_range}（工作表：{name}）"
+                )
+
         self.version = "步骤版" if any(role in self.column_map for role in STEP_HINT_FIELDS) else "基础版"
 
     def mark_executed(self, row_indexes: Iterable[int], status: str = "已执行", *, sheet_name: Optional[str] = None) -> None:
@@ -158,6 +179,7 @@ class ExcelService:
         if name not in self._sheet_mappings:
             raise ValueError(f"Excel 工作表未加载：{name}")
         self._select_sheet(name)
+        source_signature = self._validate_rows_unchanged(name, rows)
         result_col = self.column_map[ROLE_RESULT]
         temporary_path = None
         try:
@@ -173,10 +195,12 @@ class ExcelService:
             # streamed/recompressed into the atomic replacement file.
             with self.file_path.open("rb") as source_file, ZipFile(source_file) as source:
                 source_stat = os.fstat(source_file.fileno())
+                if self._stat_signature(source_stat) != source_signature:
+                    raise OSError("Excel 在保存前已被其他程序修改，请重新加载")
                 target = self._worksheet_part(source, name)
                 xml, cells = self._patch_status_xml(source.read(target), rows, result_col, status)
-                if cells != {self._merged_parent(row, result_col) for row in rows}:
-                    raise ValueError("Excel 合并单元格已变化，请重新加载")
+                if cells != {(row, result_col) for row in rows}:
+                    raise ValueError("Excel 测试结果列合并结构已变化，请重新加载")
                 with ZipFile(temporary_path, "w") as destination:
                     destination.comment = source.comment
                     for entry in source.infolist():
@@ -186,11 +210,11 @@ class ExcelService:
                             with source.open(entry) as reader, destination.open(copy(entry), "w") as writer:
                                 copyfileobj(reader, writer, 1024 * 1024)
             current_stat = self.file_path.stat()
-            if (source_stat.st_dev, source_stat.st_ino, source_stat.st_size, source_stat.st_mtime_ns) != (
-                current_stat.st_dev, current_stat.st_ino, current_stat.st_size, current_stat.st_mtime_ns
-            ):
+            if self._stat_signature(source_stat) != self._stat_signature(current_stat):
                 raise OSError("Excel 在保存期间被其他程序修改，请重试")
             copymode(self.file_path, temporary_path)
+            if self._stat_signature(current_stat) != self._stat_signature(self.file_path.stat()):
+                raise OSError("Excel 在保存期间被其他程序修改，请重试")
             temporary_path.replace(self.file_path)
         finally:
             if temporary_path is not None:
@@ -198,7 +222,80 @@ class ExcelService:
         # Keep the in-memory execution state unchanged until persistence succeeds.
         for row, column in cells:
             self.sheet.cell(row=row, column=column).value = status
+        self._loaded_signature = self._stat_signature(self.file_path.stat())
+        self._loaded_mapped_state = self._capture_mapped_state(self.workbook)
         self.logger.log(f"Excel 已标记执行结果：{self.file_path}，工作表：{name}")
+
+    @staticmethod
+    def _stat_signature(file_stat) -> Tuple[int, int, int, int]:
+        return file_stat.st_dev, file_stat.st_ino, file_stat.st_size, file_stat.st_mtime_ns
+
+    def validate_for_save(self) -> Tuple[int, int, int, int]:
+        """Fail before writing a report if mapped execution data changed externally."""
+        if self.sheet is None:
+            raise RuntimeError("Excel 尚未加载")
+        return self._validate_rows_unchanged(self.sheet.title, [])
+
+    def _validate_rows_unchanged(self, sheet_name: str, rows: List[int]) -> Tuple[int, int, int, int]:
+        """Check that mapped data is current, while allowing unrelated workbook edits."""
+        if not self.file_path or not self.workbook or self._loaded_signature is None:
+            raise RuntimeError("Excel 尚未加载")
+        signature = self._stat_signature(self.file_path.stat())
+        if signature == self._loaded_signature:
+            return signature
+
+        current = load_workbook(self.file_path, keep_vba=self.file_path.suffix.lower() == ".xlsm")
+        try:
+            if self._capture_mapped_state(current) != self._loaded_mapped_state:
+                raise ValueError(
+                    f"Excel 映射列、用例数据或合并结构已变化（工作表：{sheet_name}），请重新加载"
+                )
+        finally:
+            self._close_workbook(current)
+
+        after = self._stat_signature(self.file_path.stat())
+        if signature != after:
+            raise OSError("Excel 在校验期间被其他程序修改，请重试")
+        return after
+
+    def _capture_mapped_state(self, workbook) -> Tuple[object, ...]:
+        """Snapshot all mapped columns across the execution queue, excluding unrelated columns."""
+        content_sheets = [ws.title for ws in workbook.worksheets if self._has_content(ws)]
+        if self._all_sheets_mapped and set(content_sheets) != set(self._sheet_mappings):
+            raise ValueError("Excel 工作表已变化，请重新加载并确认列映射")
+
+        states = []
+        for name in self._sheet_mappings:
+            if name not in workbook.sheetnames:
+                raise ValueError(f"Excel 工作表已变化：{name}，请重新加载")
+            sheet = workbook[name]
+            header_row = self._detect_header_row(sheet)
+            columns = self._read_columns(sheet, header_row)
+            header_to_index = {column.header: column.index for column in columns}
+            role_columns = {
+                role: (header_to_index.get(header) if header else None)
+                for role, header in self._sheet_mappings[name].items()
+            }
+            if any(
+                role in REQUIRED_ROLES and column is None
+                for role, column in role_columns.items()
+            ):
+                raise ValueError(f"Excel 必要列映射已变化（工作表：{name}），请重新加载")
+
+            selected_columns = {column for column in role_columns.values() if column is not None}
+            values = tuple(sorted(
+                (row, column, cell.data_type, repr(cell.value))
+                for (row, column), cell in sheet._cells.items()
+                if row >= header_row and column in selected_columns and cell.value is not None
+            ))
+            merges = tuple(sorted(
+                str(region)
+                for region in sheet.merged_cells.ranges
+                if region.max_row >= header_row
+                and any(region.min_col <= column <= region.max_col for column in selected_columns)
+            ))
+            states.append((name, header_row, role_columns, values, merges))
+        return tuple(states)
 
     @staticmethod
     def _worksheet_part(archive: ZipFile, sheet_name: str) -> str:
@@ -231,10 +328,8 @@ class ExcelService:
         cells = {(row, column) for row in rows}
         for merged in root.findall(f"{tag('mergeCells')}/{tag('mergeCell')}"):
             min_col, min_row, max_col, max_row = range_boundaries(merged.get("ref"))
-            for row, col in list(cells):
-                if min_row <= row <= max_row and min_col <= col <= max_col:
-                    cells.remove((row, col))
-                    cells.add((min_row, min_col))
+            if any(min_row <= row <= max_row and min_col <= col <= max_col for row, col in cells):
+                raise ValueError(f"测试结果列不能包含合并单元格：{merged.get('ref')}")
         row_elements = {int(row.get("r")): row for row in data}
         for row, col in sorted(cells):
             row_element = row_elements.get(row)
@@ -267,6 +362,9 @@ class ExcelService:
         self.sheet = None
         self._merged_parent_cache = {}
         self._sheet_mappings = {}
+        self._loaded_signature = None
+        self._loaded_mapped_state = None
+        self._all_sheets_mapped = False
 
     @staticmethod
     def _close_workbook(workbook) -> None:
@@ -280,14 +378,16 @@ class ExcelService:
     def _detect_header_row(self, ws: Worksheet) -> int:
         best_row = 1
         best_score = -1
-        max_probe = min(ws.max_row, 15)
+        populated_cells = [cell for cell in ws._cells.values() if cell.value is not None]
+        max_probe = min(max((cell.row for cell in populated_cells), default=1), 15)
+        max_column = max((cell.column for cell in populated_cells), default=1)
         aliases = []
         for spec in FIELD_SPECS.values():
             aliases.extend([spec.label, *spec.aliases])
         normalized_aliases = {str(a).strip().lower() for a in aliases if a}
 
         for row in range(1, max_probe + 1):
-            values = [ws.cell(row=row, column=col).value for col in range(1, ws.max_column + 1)]
+            values = [ws.cell(row=row, column=col).value for col in range(1, max_column + 1)]
             non_empty = [str(v).strip() for v in values if v not in (None, "")]
             if len(non_empty) < 2:
                 continue
@@ -302,7 +402,11 @@ class ExcelService:
     def _read_columns(self, ws: Worksheet, header_row: int) -> List[ColumnInfo]:
         columns: List[ColumnInfo] = []
         used_headers = set()
-        for col in range(1, ws.max_column + 1):
+        max_column = max(
+            (cell.column for cell in ws._cells.values() if cell.value is not None),
+            default=1,
+        )
+        for col in range(1, max_column + 1):
             raw_header = ws.cell(row=header_row, column=col).value
             header = str(raw_header).strip() if raw_header not in (None, "") else f"第{col}列"
             if header in used_headers:
@@ -351,9 +455,20 @@ class ExcelService:
         if not self.sheet:
             return
 
+        mapped_columns = set(self.column_map.values())
+        last_data_row = max(
+            (
+                cell.row
+                for cell in self.sheet._cells.values()
+                if cell.column in mapped_columns
+                and cell.value not in (None, "")
+                and str(cell.value).strip()
+            ),
+            default=self.header_row,
+        )
         current_case = ""
         current_checkpoint = ""
-        for row in range(self.header_row + 1, self.sheet.max_row + 1):
+        for row in range(self.header_row + 1, last_data_row + 1):
             row_case = self._get_cell_text(row, ROLE_CASE)
             row_checkpoint = self._get_cell_text(row, ROLE_CHECKPOINT)
             step_name = self._get_cell_text(row, ROLE_STEP_NAME)

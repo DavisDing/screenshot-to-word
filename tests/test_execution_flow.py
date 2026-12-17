@@ -155,6 +155,39 @@ class ExecutionFlowTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), original)
         self.assertEqual(list((self.base / "word_output").glob("*.docx")), [])
 
+    def test_save_failure_keeps_image_and_retry_does_not_duplicate_word_entry(self):
+        with patch("qt_app.ui.main_window.QFileDialog.getOpenFileName", return_value=(str(self.path), "")), \
+             patch.object(ExcelMappingDialog, "exec", return_value=QDialog.DialogCode.Accepted):
+            self.window.select_and_run()
+        panel = self.window.control_panel
+        image = self.base / "retry.png"
+        Image.new("RGB", (80, 40), "blue").save(image)
+        panel.last_image = image
+        original_mark = panel.excel_service.mark_executed
+        attempts = 0
+
+        def fail_once(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise OSError("临时锁定")
+            return original_mark(*args, **kwargs)
+
+        with patch("qt_app.ui.control_window.QMessageBox.critical"), \
+             patch.object(panel.excel_service, "mark_executed", side_effect=fail_once):
+            self.assertFalse(panel._save_current_result(panel._current(), image))
+            self.assertTrue(panel.finish_btn.isEnabled())
+            self.assertEqual(panel.finish_btn.text(), "重试保存")
+            panel.finish_current()
+
+        report = self.base / "word_output" / "登录.docx"
+        self.assertEqual(len(Document(report).inline_shapes), 1)
+        saved = load_workbook(self.path)
+        try:
+            self.assertEqual(saved["第一张"]["C2"].value, "已执行")
+        finally:
+            saved.close()
+
 
 if __name__ == "__main__":
     unittest.main()
