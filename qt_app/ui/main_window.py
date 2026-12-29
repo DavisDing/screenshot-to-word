@@ -5,12 +5,12 @@ from typing import Any, Optional
 import html
 
 from PySide6.QtCore import QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QGridLayout,
+    QMenu,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -22,8 +22,10 @@ from PySide6.QtWidgets import (
 )
 
 from qt_app.services.logger import AppLogger
-from qt_app.services.paths import ensure_app_dirs, get_temp_dir
-from qt_app.ui.icons import app_icon
+from qt_app.services.paths import ensure_app_dirs, get_temp_dir, get_resource_path
+from qt_app.ui.icons import app_icon, symbol
+from qt_app.ui.preferences import Preferences
+from qt_app.ui.settings_dialog import SettingsDialog
 from qt_app.version import VERSION_LABEL
 
 GITHUB_URL = "https://github.com/DavisDing/screenshot-to-word"
@@ -43,11 +45,17 @@ class MainWindow(QMainWindow):
         if not icon.isNull():
             self.setWindowIcon(icon)
         self.setWindowTitle(f"Screenshot To Word {VERSION_LABEL}")
-        self.resize(1020, 680)
+        self.settings_path = self.base_path / "settings.json"
+        self.resize(1100, 720)
         self.setMinimumSize(860, 560)
         self._build_ui()
         self.logger.set_sink(self._append_log)
-        self.logger.log(f"[启动] 程序启动完成：PySide6 / Qt 重构版，版本：{VERSION_LABEL}")
+        try:
+            self.prefs = Preferences.load(self.settings_path)
+        except (ValueError, OSError) as exc:
+            self.prefs = Preferences()
+            self.logger.log(f"[错误] 读取设置失败，已使用默认值。{exc}")
+        self.logger.log(f"[启动] 已就绪 · {VERSION_LABEL}")
 
     def _build_ui(self) -> None:
         root = QWidget()
@@ -61,121 +69,89 @@ class MainWindow(QMainWindow):
         sidebar.setObjectName("Sidebar")
         sidebar.setFixedWidth(232)
         side = QVBoxLayout(sidebar)
-        side.setContentsMargins(22, 24, 22, 22)
-        side.setSpacing(12)
-        brand = QLabel("Screenshot\nTo Word")
-        brand.setObjectName("BrandTitle")
-        subtitle = QLabel("测试截图报告工具")
-        subtitle.setObjectName("BrandSubTitle")
-        subtitle.setWordWrap(True)
-        side.addWidget(brand)
-        side.addWidget(subtitle)
-        side.addSpacing(16)
-        start_nav = QPushButton("  开始执行")
-        start_nav.setObjectName("GhostButton")
-        start_nav.clicked.connect(self.select_and_run)
-        out_nav = QPushButton("  打开输出目录")
-        out_nav.setObjectName("GhostButton")
-        out_nav.clicked.connect(lambda: self.open_dir(self.base_path / "word_output"))
-        excel_nav = QPushButton("  打开 Excel 目录")
-        excel_nav.setObjectName("GhostButton")
-        excel_nav.clicked.connect(lambda: self.open_dir(self.base_path / "excel_input"))
-        git_nav = QPushButton("  GitHub")
-        git_nav.setObjectName("GhostButton")
-        git_nav.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
-        side.addWidget(start_nav)
-        side.addWidget(out_nav)
-        side.addWidget(excel_nav)
-        side.addWidget(git_nav)
-        side.addStretch(1)
-        version = QLabel(f"版本：{VERSION_LABEL}\nExcel 映射 · 截图标注 · Word 输出")
-        version.setObjectName("BrandSubTitle")
-        version.setWordWrap(True)
-        side.addWidget(version)
+        side.setContentsMargins(14, 26, 14, 18)
+        side.setSpacing(8)
+
+        def section(name):
+            label = QLabel(name)
+            label.setObjectName("SidebarSection")
+            side.addWidget(label)
+
+        def navigation(name, icon, callback, active=False):
+            button = QPushButton(symbol(icon, "#ffffff" if active else "#136dea"), "  " + name)
+            button.setObjectName("ActiveNav" if active else "GhostButton")
+            button.clicked.connect(callback)
+            side.addWidget(button)
+            return button
+
+        section("工作区")
+        navigation("开始执行", "camera", self.select_and_run, True)
+        side.addSpacing(18)
+        section("文件夹")
+        for name, folder in (("Excel 输入", "excel_input"), ("Word 输出", "word_output")):
+            path = self.base_path / folder
+            btn = navigation(name, "folder", lambda checked=False, target=path: self.open_dir(target))
+            btn.setToolTip(str(path))
+        side.addStretch()
+        navigation("GitHub", "github", lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
+        self.settings_btn = QPushButton(symbol("settings", "#136dea"), "  设置")
+        self.settings_btn.setObjectName("GhostButton")
+        menu = QMenu(self.settings_btn)
+        menu.addAction("执行与标注…", self.open_settings)
+        menu.addAction("快捷键…", lambda: self.open_settings(True))
+        self.settings_btn.setMenu(menu)
+        side.addWidget(self.settings_btn)
+        section(VERSION_LABEL)
         main.addWidget(sidebar)
 
         content = QVBoxLayout()
-        content.setContentsMargins(24, 22, 24, 22)
-        content.setSpacing(14)
+        content.setContentsMargins(38, 22, 38, 22)
+        content.setSpacing(10)
         main.addLayout(content, stretch=1)
-
-        title_row = QHBoxLayout()
-        title = QLabel("截图标注与 Word 报告生成")
-        title.setObjectName("PageTitle")
-        version_badge = QLabel(f"版本 {VERSION_LABEL}")
-        version_badge.setObjectName("VersionBadge")
-        title_row.addWidget(title)
-        title_row.addStretch(1)
-        title_row.addWidget(version_badge)
-        content.addLayout(title_row)
-
-        subtitle2 = QLabel("选择 Excel 用例后，确认列含义，进入小型悬浮控制面板执行截图和标注。")
-        subtitle2.setObjectName("MutedLabel")
-        subtitle2.setWordWrap(True)
-        content.addWidget(subtitle2)
-
-        action_card = QFrame()
-        action_card.setObjectName("Card")
-        action = QGridLayout(action_card)
-        action.setContentsMargins(20, 18, 20, 18)
-        action.setHorizontalSpacing(14)
-        action_title = QLabel("开始执行")
-        action_title.setObjectName("SectionTitle")
-        action_desc = QLabel("支持列名不标准的 Excel：系统会显示样例值并让你确认每一列是什么。")
-        action_desc.setObjectName("MutedLabel")
-        action_desc.setWordWrap(True)
-        self.start_btn = QPushButton("选择 Excel")
+        title = QLabel("Screenshot To Word")
+        title.setObjectName("SectionTitle")
+        content.addWidget(title)
+        content.addStretch(1)
+        center = Qt.AlignmentFlag.AlignHCenter
+        hero = QLabel()
+        hero.setPixmap(QPixmap(str(get_resource_path("assets/hero.png"))).scaledToHeight(
+            176, Qt.TransformationMode.SmoothTransformation))
+        content.addWidget(hero, alignment=center)
+        heading = QLabel("生成测试截图报告")
+        heading.setObjectName("HeroTitle")
+        content.addWidget(heading, alignment=center)
+        description = QLabel("逐步截图并标注，自动写入 Word 并更新 Excel 执行状态。")
+        description.setObjectName("MutedLabel")
+        content.addWidget(description, alignment=center)
+        content.addSpacing(12)
+        self.start_btn = QPushButton(symbol("folder"), "选择 Excel")
         self.start_btn.setObjectName("PrimaryButton")
+        self.start_btn.setFixedSize(196, 48)
         self.start_btn.clicked.connect(self.select_and_run)
-        action.addWidget(action_title, 0, 0)
-        action.addWidget(action_desc, 1, 0)
-        action.addWidget(self.start_btn, 0, 1, 2, 1)
-        action.setColumnStretch(0, 1)
-        content.addWidget(action_card)
-
-        stat_row = QHBoxLayout()
-        stat_row.setSpacing(12)
-        stat_row.addWidget(self._stat_card("Excel 输入", str(self.base_path / "excel_input")))
-        stat_row.addWidget(self._stat_card("Word 输出", str(self.base_path / "word_output")))
-        content.addLayout(stat_row)
-
-        quick_card = QFrame()
-        quick_card.setObjectName("Card")
-        quick = QGridLayout(quick_card)
-        quick.setContentsMargins(18, 16, 18, 16)
-        quick.setHorizontalSpacing(10)
-        quick.setVerticalSpacing(6)
-        flow_title = QLabel("操作流程")
-        flow_title.setObjectName("SectionTitle")
-        flow = QLabel("1. 选择 Excel  →  2. 确认列含义  →  3. 悬浮面板执行截图  →  4. 标注保存  →  5. 自动写入 Word 并回写 Excel")
-        flow.setObjectName("MutedLabel")
-        flow.setWordWrap(True)
-        quick.addWidget(flow_title, 0, 0)
-        quick.addWidget(flow, 1, 0)
-        content.addWidget(quick_card)
-
-        log_title = QLabel("运行日志")
-        log_title.setObjectName("SectionTitle")
-        content.addWidget(log_title)
+        content.addWidget(self.start_btn, alignment=center)
+        formats = QLabel("支持 .xlsx 和 .xlsm")
+        formats.setObjectName("MutedLabel")
+        content.addWidget(formats, alignment=center)
+        content.addStretch(2)
+        log_toggle = QPushButton("运行日志   ⌄")
+        log_toggle.setObjectName("LogToggle")
+        log_toggle.setCheckable(True)
+        log_toggle.setChecked(True)
+        content.addWidget(log_toggle)
         self.log_view = QTextEdit()
         self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(190)
-        content.addWidget(self.log_view, stretch=1)
+        self.log_view.setMinimumHeight(80)
+        self.log_view.setMaximumHeight(142)
+        content.addWidget(self.log_view, 1)
+        log_toggle.toggled.connect(self.log_view.setVisible)
+        log_toggle.toggled.connect(lambda on: log_toggle.setText("运行日志   ⌄" if on else "运行日志   ›"))
 
-    def _stat_card(self, name: str, value: str) -> QFrame:
-        card = QFrame()
-        card.setObjectName("Card")
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(6)
-        label = QLabel(name)
-        label.setObjectName("MutedLabel")
-        value_label = QLabel(value)
-        value_label.setObjectName("PathLabel")
-        value_label.setWordWrap(True)
-        layout.addWidget(label)
-        layout.addWidget(value_label)
-        return card
+    def open_settings(self, shortcuts=False):
+        dialog = SettingsDialog(self.prefs, self.settings_path, self, shortcuts)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.prefs = dialog.prefs
+            self.logger.log("[设置] 已更新偏好设置")
+        dialog.deleteLater()
 
     def _append_log(self, line: str) -> None:
         color = self._log_color(line)
@@ -243,10 +219,13 @@ class MainWindow(QMainWindow):
         mappings = {}
         for preview in previews:
             dialog = ExcelMappingDialog(preview, self)
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                self.logger.log("用户取消 Excel 列映射")
-                return
-            mappings[preview.sheet_name] = dialog.mapping()
+            try:
+                if dialog.exec() != QDialog.DialogCode.Accepted:
+                    self.logger.log("用户取消 Excel 列映射")
+                    return
+                mappings[preview.sheet_name] = dialog.mapping()
+            finally:
+                dialog.deleteLater()
         try:
             items = self.excel_service.load_all(Path(file_name), mappings)
         except Exception as exc:
@@ -276,6 +255,7 @@ class MainWindow(QMainWindow):
             self.logger,
             parent=None,
             owner_window=self,
+            prefs=self.prefs, settings_path=self.settings_path,
         )
         self.control_panel.finished.connect(self._restore_after_control_panel)
         self.control_panel.show()

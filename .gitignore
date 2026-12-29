@@ -11,3 +11,6 @@ icon.icns
 .DS_Store
 Temp/
 logs/*.log
+
+/settings.json
+.s2w-*.lock

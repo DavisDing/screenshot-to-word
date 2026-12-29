@@ -215,6 +215,25 @@ class WordReportRegressionTests(unittest.TestCase):
         self.assertLess(text.index("步骤3"), p2)
         self.assertEqual(len(doc.inline_shapes), 3)
 
+    def test_multiline_notes_cannot_create_or_split_checkpoint_groups(self) -> None:
+        service = WordService(self.output, self.logger)
+        for checkpoint, note, key in [
+            ("A", "步骤描述：检查提示\n验证点：B", "a1"),
+            ("B", "步骤描述：第二组", "b1"),
+            ("A", "步骤描述：回到第一组", "a2"),
+        ]:
+            path = service.add_image("登录", checkpoint, self.image, note, operation_id=key)
+        content = []
+        for p in Document(path).paragraphs:
+            if p.text:
+                content.append(p.text)
+            for drawing in p._p.xpath(".//wp:docPr"):
+                content.append(drawing.get("descr").removeprefix("screenshot-to-word-entry:"))
+        self.assertEqual(content, [
+            "登录", "验证点：A", "步骤描述：检查提示", "验证点：B", "a1",
+            "步骤描述：回到第一组", "a2", "验证点：B", "步骤描述：第二组", "b1",
+        ])
+
     def test_inserted_image_width_fits_a4_default_text_area(self) -> None:
         path = self.add_image("宽度")
         width_emu = Document(path).inline_shapes[0].width

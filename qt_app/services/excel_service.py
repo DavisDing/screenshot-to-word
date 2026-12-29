@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from contextlib import contextmanager
 from copy import copy
+from dataclasses import dataclass
+import errno
+import hashlib
 from pathlib import Path
 import os
 import posixpath
 from shutil import copymode, copyfileobj
 from tempfile import NamedTemporaryFile
-from typing import Dict, Iterable, List, Optional, Tuple
+from threading import local
+from typing import Dict, Iterable, Iterator, List, Optional, Tuple
+import unicodedata
 from zipfile import ZipFile
 
 from lxml import etree
@@ -16,7 +21,7 @@ from openpyxl.utils.cell import coordinate_to_tuple, get_column_letter, range_bo
 from openpyxl.worksheet.worksheet import Worksheet
 
 from qt_app.models.test_case import TestItem
-from utils.excel_schema import FIELD_SPECS, STEP_HINT_FIELDS, suggest_column_mapping
+from utils.excel_schema import FIELD_SPECS, STEP_HINT_FIELDS, suggest_column_mapping, validate_column_mapping
 
 # Business results (success/pass/failed) describe the outcome, not whether a
 # screenshot/report has been captured. Only explicit execution markers skip.
@@ -68,6 +73,7 @@ class ExcelService:
         self._loaded_signature: Optional[Tuple[int, int, int, int]] = None
         self._loaded_mapped_state = None
         self._all_sheets_mapped = False
+        self._saving = local()
 
     def preview(self, file_path: Path) -> ExcelPreview:
         file_path = Path(file_path)
@@ -88,7 +94,10 @@ class ExcelService:
     def _preview_sheet(self, file_path: Path, ws: Worksheet) -> ExcelPreview:
         header_row = self._detect_header_row(ws)
         columns = self._read_columns(ws, header_row)
-        suggestions, reasons = suggest_column_mapping([c.header for c in columns])
+        suggestions, reasons = suggest_column_mapping(
+            [c.header for c in columns],
+            raw_headers=[ws.cell(row=header_row, column=c.index).value for c in columns],
+        )
         return ExcelPreview(file_path, ws.title, header_row, tuple(columns), suggestions, reasons)
 
     @staticmethod
@@ -146,6 +155,7 @@ class ExcelService:
         self.columns = self._read_columns(self.sheet, self.header_row)
         header_to_index = {c.header: c.index for c in self.columns}
         self.column_map = {}
+        validate_column_mapping(self._sheet_mappings[name])
         for role, header in self._sheet_mappings[name].items():
             if header and header in header_to_index:
                 self.column_map[role] = header_to_index[header]
@@ -156,6 +166,7 @@ class ExcelService:
             raise ValueError(f"Excel 缺少必要列映射：{readable}（工作表：{name}）")
 
         result_col = self.column_map[ROLE_RESULT]
+        self._check_result_formulas(self.sheet, self.header_row, result_col)
         for merged_range in self.sheet.merged_cells.ranges:
             if merged_range.max_row > self.header_row and merged_range.min_col <= result_col <= merged_range.max_col:
                 raise ValueError(
@@ -163,6 +174,57 @@ class ExcelService:
                 )
 
         self.version = "步骤版" if any(role in self.column_map for role in STEP_HINT_FIELDS) else "基础版"
+
+    @staticmethod
+    def _check_result_formulas(sheet: Worksheet, header_row: int, result_col: int) -> None:
+        for (row, column), cell in sheet._cells.items():
+            if cell.data_type != "f":
+                continue
+            # Shared formulas are expanded by openpyxl. Array and data-table
+            # formulas can have an anchor outside the mapped result column.
+            ref = getattr(cell.value, "ref", None)
+            if ref:
+                left, _, right, bottom = range_boundaries(ref)
+                if bottom > header_row and left <= result_col <= right:
+                    raise ValueError(f"测试结果列与公式区域 {ref} 重叠，请选择独立的状态列（工作表：{sheet.title}）")
+            if row > header_row and column == result_col:
+                raise ValueError(f"测试结果列包含公式 {cell.coordinate}，请选择独立的状态列（工作表：{sheet.title}）")
+
+    @contextmanager
+    def save_guard(self) -> Iterator[None]:
+        """Serialize cooperating writers from report preflight through status replacement."""
+        if self.file_path is None or self.workbook is None:
+            raise RuntimeError("Excel 尚未加载")
+        if getattr(self._saving, "path", None) == self.file_path:
+            yield
+            return
+
+        # Lock a stable sibling: replacing the workbook changes its inode.
+        # Removing the sibling on unlock would race another writer opening it.
+        name = unicodedata.normalize("NFC", self.file_path.name).casefold()
+        digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:24]
+        lock_path = self.file_path.with_name(f".s2w-{digest}.lock")
+        with lock_path.open("a+b") as lock:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise BlockingIOError("另一个实例正在保存该 Excel，请稍后重试") from exc
+                raise
+            self._saving.path = self.file_path
+            try:
+                yield
+            finally:
+                del self._saving.path
+                # Closing this handle releases the OS lock, including on error.
 
     def mark_executed(self, row_indexes: Iterable[int], status: str = "已执行", *, sheet_name: Optional[str] = None) -> None:
         if not self.workbook or not self.sheet or not self.file_path:
@@ -178,6 +240,10 @@ class ExcelService:
         name = sheet_name if sheet_name is not None else self.sheet.title
         if name not in self._sheet_mappings:
             raise ValueError(f"Excel 工作表未加载：{name}")
+        with self.save_guard():
+            self._mark_executed_locked(name, rows, status)
+
+    def _mark_executed_locked(self, name: str, rows: List[int], status: str) -> None:
         self._select_sheet(name)
         source_signature = self._validate_rows_unchanged(name, rows)
         result_col = self.column_map[ROLE_RESULT]
@@ -234,7 +300,8 @@ class ExcelService:
         """Fail before writing a report if mapped execution data changed externally."""
         if self.sheet is None:
             raise RuntimeError("Excel 尚未加载")
-        return self._validate_rows_unchanged(self.sheet.title, [])
+        with self.save_guard():
+            return self._validate_rows_unchanged(self.sheet.title, [])
 
     def _validate_rows_unchanged(self, sheet_name: str, rows: List[int]) -> Tuple[int, int, int, int]:
         """Check that mapped data is current, while allowing unrelated workbook edits."""
@@ -282,6 +349,8 @@ class ExcelService:
             ):
                 raise ValueError(f"Excel 必要列映射已变化（工作表：{name}），请重新加载")
 
+            if workbook is not self.workbook:
+                self._check_result_formulas(sheet, header_row, role_columns[ROLE_RESULT])
             selected_columns = {column for column in role_columns.values() if column is not None}
             values = tuple(sorted(
                 (row, column, cell.data_type, repr(cell.value))
@@ -330,6 +399,12 @@ class ExcelService:
             min_col, min_row, max_col, max_row = range_boundaries(merged.get("ref"))
             if any(min_row <= row <= max_row and min_col <= col <= max_col for row, col in cells):
                 raise ValueError(f"测试结果列不能包含合并单元格：{merged.get('ref')}")
+        for formula in data.iter(tag("f")):
+            ref = formula.get("ref")
+            if ref:
+                left, top, right, bottom = range_boundaries(ref)
+                if left <= column <= right and any(top <= row <= bottom for row in rows):
+                    raise ValueError(f"测试结果单元格与公式区域 {ref} 重叠，无法回写")
         row_elements = {int(row.get("r")): row for row in data}
         for row, col in sorted(cells):
             row_element = row_elements.get(row)
@@ -345,7 +420,9 @@ class ExcelService:
                 else:
                     following.addprevious(cell)
             for child in list(cell):
-                if child.tag in {tag("f"), tag("v"), tag("is")}:
+                if child.tag == tag("f"):
+                    raise ValueError(f"测试结果单元格 {reference} 包含公式，无法回写")
+                if child.tag in {tag("v"), tag("is")}:
                     cell.remove(child)
             cell.set("t", "inlineStr")
             inline = etree.Element(tag("is"))
@@ -409,7 +486,7 @@ class ExcelService:
         for col in range(1, max_column + 1):
             raw_header = ws.cell(row=header_row, column=col).value
             header = str(raw_header).strip() if raw_header not in (None, "") else f"第{col}列"
-            if header in used_headers:
+            while header in used_headers:
                 header = f"{header}({col})"
             used_headers.add(header)
             samples = []

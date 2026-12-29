@@ -28,7 +28,7 @@ class BundleChecksTests(unittest.TestCase):
     def paths(self, platform: str) -> list[str]:
         prefix = "_internal/" if platform == "win32" else "Contents/Resources/"
         paths = [prefix + name for name in (
-            "icon.ico", "assets/icon.png", "assets/chevron-down.svg",
+            "icon.ico", "assets/icon.png", "assets/hero.png", "assets/chevron-down.svg",
             "docx/templates/default.docx",
         )]
         suffix = ".pyd" if platform == "win32" else ".abi3.so"
@@ -48,7 +48,7 @@ class BundleChecksTests(unittest.TestCase):
                 self.assertEqual(check_contents(self.paths(platform), REQUIRED_MODULES, platform), [])
 
     def test_missing_runtime_resources_or_plugins_fail(self):
-        for missing in ("chevron-down.svg", "default.docx", "qwindows.dll", "qsvg.dll", "Shiboken.pyd"):
+        for missing in ("hero.png", "chevron-down.svg", "default.docx", "qwindows.dll", "qsvg.dll", "Shiboken.pyd"):
             with self.subTest(missing=missing):
                 paths = [path for path in self.paths("win32") if not path.endswith(missing)]
                 self.assertTrue(check_contents(paths, REQUIRED_MODULES, "win32"))

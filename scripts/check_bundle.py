@@ -15,6 +15,11 @@ REQUIRED_MODULES = {
     "qt_app.ui.excel_mapping_dialog",
     "qt_app.ui.control_window",
     "qt_app.ui.annotator_window",
+    "qt_app.ui.annotation_canvas",
+    "qt_app.ui.annotation_render",
+    "qt_app.ui.settings_dialog",
+    "qt_app.ui.preferences",
+    "PIL.ImageFilter",
     "PySide6.support.deprecated",
     "PIL.Image",
     "openpyxl.reader.drawings",
@@ -23,6 +28,7 @@ REQUIRED_MODULES = {
 REQUIRED_RESOURCES = (
     "icon.ico",
     "assets/icon.png",
+    "assets/hero.png",
     "assets/chevron-down.svg",
     "docx/templates/default.docx",
 )

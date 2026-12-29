@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-import hashlib
+from dataclasses import replace
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from uuid import uuid4
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence, QShortcut
@@ -13,6 +14,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QProgressBar,
+    QScrollArea,
     QApplication,
     QPushButton,
     QVBoxLayout,
@@ -21,7 +23,8 @@ from PySide6.QtWidgets import (
 
 from qt_app.models.test_case import TestItem
 from qt_app.ui.annotator_window import AnnotatorWindow
-from qt_app.ui.icons import app_icon
+from qt_app.ui.icons import app_icon, symbol
+from qt_app.ui.preferences import PORTABLE, Preferences, shortcut_text
 
 if TYPE_CHECKING:
     from qt_app.services.excel_service import ExcelService
@@ -32,8 +35,6 @@ if TYPE_CHECKING:
 class ControlWindow(QDialog):
     """Small floating execution panel shown near the bottom-right corner."""
 
-    PANEL_OPACITY = 0.88
-
     def __init__(
         self,
         items: List[TestItem],
@@ -43,8 +44,12 @@ class ControlWindow(QDialog):
         logger,
         parent=None,
         owner_window: Optional[QWidget] = None,
+        prefs: Optional[Preferences] = None, settings_path: Optional[Path] = None,
     ):
         super().__init__(parent)
+        self.prefs = prefs or Preferences()
+        self.settings_path = settings_path
+        self.setObjectName("Execution")
         self.items = items
         self.excel_service = excel_service
         self.screenshot_service = screenshot_service
@@ -53,6 +58,7 @@ class ControlWindow(QDialog):
         self.owner_window = owner_window
         self.index = 0
         self.last_image: Optional[Path] = None
+        self._retry_operation_id: Optional[str] = None
         self.current_saved = False
         self._image_pending_cleanup = False
         self.field_rows: Dict[str, Tuple[QWidget, QLabel, QLabel]] = {}
@@ -63,11 +69,14 @@ class ControlWindow(QDialog):
         self.resize(420, 440)
         self.setMinimumSize(380, 360)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
-        self.setWindowOpacity(self.PANEL_OPACITY)
+        self.setWindowOpacity(self.prefs.opacity / 100)
         self._build_ui()
         self._refresh()
         self._move_to_bottom_right()
-        QShortcut(QKeySequence("F8"), self, activated=self.capture_and_annotate)
+        if self.prefs.keys["capture"]:
+            shortcut = QShortcut(QKeySequence(self.prefs.keys["capture"], PORTABLE), self,
+                                 activated=self.capture_and_annotate)
+            shortcut.setAutoRepeat(False)
 
     def showEvent(self, event):  # noqa: N802 - Qt API
         super().showEvent(event)
@@ -84,7 +93,8 @@ class ControlWindow(QDialog):
         header_layout.setContentsMargins(12, 10, 12, 10)
         header_layout.setSpacing(7)
         title_row = QHBoxLayout()
-        title = QLabel("执行控制")
+        self.sheet_label = title = QLabel("执行控制")
+        title.setTextFormat(Qt.TextFormat.PlainText)
         title.setObjectName("PanelTitle")
         self.progress_label = QLabel("-")
         self.progress_label.setObjectName("MutedLabel")
@@ -92,6 +102,8 @@ class ControlWindow(QDialog):
         title_row.addStretch(1)
         title_row.addWidget(self.progress_label)
         self.progress = QProgressBar()
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(5)
         header_layout.addLayout(title_row)
         header_layout.addWidget(self.progress)
         root.addWidget(header)
@@ -103,16 +115,22 @@ class ControlWindow(QDialog):
         self.fields_layout.setSpacing(6)
         for key, name in [
             ("case", "用例"),
-            ("checkpoint", "验证"),
+            ("checkpoint", "验证点"),
             ("step", "步骤"),
             ("desc", "描述"),
             ("expected", "预期"),
         ]:
             self._add_field_row(key, name)
-        root.addWidget(card, stretch=1)
+        self.fields_scroll = QScrollArea()
+        self.fields_scroll.setObjectName("Fields")
+        self.fields_scroll.setWidgetResizable(True)
+        self.fields_scroll.setWidget(card)
+        self.fields_scroll.setMinimumHeight(160)
+        root.addWidget(self.fields_scroll, stretch=1)
 
         buttons1 = QHBoxLayout()
-        self.capture_btn = QPushButton("截图并标注 F8")
+        capture_key = shortcut_text(self.prefs.keys["capture"])
+        self.capture_btn = QPushButton(symbol("camera"), f"截图并标注   {capture_key}".rstrip())
         self.capture_btn.setObjectName("PrimaryButton")
         self.capture_btn.clicked.connect(self.capture_and_annotate)
         self.finish_btn = QPushButton("下一条")
@@ -123,18 +141,17 @@ class ControlWindow(QDialog):
 
         buttons2 = QHBoxLayout()
         self.skip_btn = QPushButton("跳过")
+        self.skip_btn.setObjectName("Skip")
         self.skip_btn.clicked.connect(self.skip_current)
         self.close_btn = QPushButton("结束")
         self.close_btn.setObjectName("DangerButton")
         self.close_btn.clicked.connect(self.reject)
-        buttons2.addWidget(self.skip_btn)
         buttons2.addWidget(self.close_btn)
+        buttons2.addStretch()
+        buttons2.addWidget(self.skip_btn)
         root.addLayout(buttons2)
-
-        tip = QLabel("截图时主窗口和面板都会隐藏，完成标注后会自动写入 Word 并回写 Excel，再回到这里。")
-        tip.setObjectName("PanelTip")
-        tip.setWordWrap(True)
-        root.addWidget(tip)
+        for btn in self.findChildren(QPushButton):
+            btn.setAutoDefault(False)
 
     def _add_field_row(self, key: str, name: str) -> None:
         row = QFrame()
@@ -143,10 +160,12 @@ class ControlWindow(QDialog):
         layout.setSpacing(8)
         key_label = QLabel(name)
         key_label.setObjectName("PanelKey")
-        key_label.setFixedWidth(36)
+        key_label.setFixedWidth(62)
+        key_label.setVisible(key != "case")
         key_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         value_label = QLabel("-")
-        value_label.setObjectName("PanelValue")
+        value_label.setTextFormat(Qt.TextFormat.PlainText)
+        value_label.setObjectName("PageTitle" if key == "case" else "PanelValue")
         value_label.setWordWrap(True)
         value_label.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
         value_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -175,7 +194,7 @@ class ControlWindow(QDialog):
 
     def _restore_panel(self) -> None:
         self._keep_owner_hidden()
-        self.setWindowOpacity(self.PANEL_OPACITY)
+        self.setWindowOpacity(self.prefs.opacity / 100)
         self.showNormal()
         self.show()
         self.adjustSize()
@@ -189,6 +208,7 @@ class ControlWindow(QDialog):
         return None
 
     def _refresh(self) -> None:
+        self._retry_operation_id = None
         # A successfully persisted screenshot can be removed once moving on.
         # Failed saves keep it available for a retry.
         if self._image_pending_cleanup:
@@ -211,11 +231,14 @@ class ControlWindow(QDialog):
         self.last_image = None
         self.current_saved = False
         self._set_field("case", item.case_name, required=True)
+        self.sheet_label.setText(item.sheet_name or "执行控制")
         self.setWindowTitle(f"执行控制 — {item.sheet_name}" if item.sheet_name else "执行控制")
         self._set_field("checkpoint", item.checkpoint, required=True)
         self._set_field("step", item.step_name)
         self._set_field("desc", item.step_description)
         self._set_field("expected", item.expected_result)
+        self.fields_scroll.verticalScrollBar().setValue(0)
+        self.fields_scroll.setMinimumHeight(min(320, max(155, self.fields_layout.heightForWidth(340))))
         self.finish_btn.setText("下一条")
         self.finish_btn.setEnabled(False)
         self.adjustSize()
@@ -249,38 +272,66 @@ class ControlWindow(QDialog):
             QMessageBox.warning(self, "截图失败", "无法完成截图，请检查系统截图权限。")
             return
 
+        annotator = None
         try:
-            annotator = AnnotatorWindow(image_path, None)
+            annotator = AnnotatorWindow(image_path, None, item=item, prefs=self.prefs)
             result = annotator.exec()
             if result == QDialog.DialogCode.Accepted and annotator.result_path:
+                if self.last_image and self.last_image != annotator.result_path:
+                    self._discard_capture(self.last_image)
+                self._image_pending_cleanup = False
                 self.last_image = annotator.result_path
+                if self.prefs.remember and annotator.canvas.styles != self.prefs.styles:
+                    updated = replace(self.prefs, styles=annotator.canvas.styles.copy())
+                    try:
+                        if self.settings_path:
+                            updated.save(self.settings_path)
+                    except (OSError, ValueError) as exc:
+                        self.logger.log(f"[错误] 无法保存标注偏好：{exc}")
+                    self.prefs.styles = updated.styles
                 self.logger.log(f"[标注] 标注完成：{self.last_image}")
                 self._save_current_result(item, self.last_image)
             else:
                 self.logger.log("[标注] 用户取消标注")
+                self._discard_capture(image_path)
         except Exception as exc:
+            if self.last_image != image_path:
+                self._discard_capture(image_path)
             self.logger.log(f"[错误] 标注失败：{exc}")
             self._restore_panel()
             QMessageBox.critical(self, "标注失败", str(exc))
             return
+        finally:
+            if annotator is not None:
+                annotator.deleteLater()
         # 标注窗口关闭后，下一轮事件循环再恢复执行面板，避免 exec() 收尾阶段抢焦点失败。
         QTimer.singleShot(0, self._restore_panel)
 
-    def _save_current_result(self, item: TestItem, image_path: Path) -> bool:
+    def _discard_capture(self, path):
+        if path.parent == self.screenshot_service.temp_dir:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                self.logger.log(f"[警告] 清理临时截图失败：{exc}")
+
+    def _save_current_result(
+        self, item: TestItem, image_path: Path, *, operation_id: Optional[str] = None,
+    ) -> bool:
         self.last_image = image_path
+        # Identical screenshots are valid new evidence. Only an explicit retry
+        # resumes the same Word insertion after a partial save.
+        operation_id = operation_id or uuid4().hex
         report_path = None
         try:
-            self.excel_service.validate_for_save()
-            image_digest = hashlib.sha256(image_path.read_bytes()).hexdigest()
-            operation_id = hashlib.sha256(
-                f"{item.sheet_name}\0{item.row_index}\0{item.case_name}\0{item.checkpoint}\0{image_digest}".encode("utf-8")
-            ).hexdigest()
-            report_path = self.word_service.add_image(
-                item.case_name, item.checkpoint, image_path, item.step_note(),
-                sheet_name=item.sheet_name, operation_id=operation_id,
-            )
-            self.excel_service.mark_executed([item.row_index], sheet_name=item.sheet_name or None)
+            with self.excel_service.save_guard():
+                self.excel_service.validate_for_save()
+                report_path = self.word_service.add_image(
+                    item.case_name, item.checkpoint, image_path, item.step_note(),
+                    sheet_name=item.sheet_name, operation_id=operation_id,
+                )
+                self.excel_service.mark_executed([item.row_index], sheet_name=item.sheet_name or None)
         except Exception as exc:
+            self._retry_operation_id = operation_id
             message = str(exc)
             if report_path is not None:
                 message = f"Word 报告已保存：{report_path}\nExcel 回写失败，请修复问题后重试。\n\n{exc}"
@@ -290,6 +341,7 @@ class ControlWindow(QDialog):
             self.finish_btn.setText("重试保存")
             self.finish_btn.setEnabled(self.last_image is not None)
             return False
+        self._retry_operation_id = None
         self.current_saved = True
         self._image_pending_cleanup = image_path.parent == self.screenshot_service.temp_dir
         self.finish_btn.setText("下一条")
@@ -303,7 +355,7 @@ class ControlWindow(QDialog):
             QMessageBox.information(self, "提示", "请先截图并保存标注。")
             return
         if not self.current_saved:
-            if not self._save_current_result(item, self.last_image):
+            if not self._save_current_result(item, self.last_image, operation_id=self._retry_operation_id):
                 return
         self._cleanup_current_image()
         self.index += 1

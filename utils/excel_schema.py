@@ -23,7 +23,7 @@ FIELD_SPECS: "OrderedDict[str, FieldSpec]" = OrderedDict([
             label="测试名称",
             help_text="用例标题、用例名称、Case Name、Test Name",
             required=True,
-            aliases=("用例名", "用例名称", "测试用例", "case name", "test name", "name"),
+            aliases=("用例名", "用例名称", "案例名", "测试用例", "case name", "test name", "name"),
         ),
     ),
     (
@@ -97,37 +97,54 @@ def _normalized_aliases(spec: FieldSpec) -> List[str]:
     return [normalize_column_name(spec.label), *[normalize_column_name(alias) for alias in spec.aliases]]
 
 
-def suggest_column_mapping(columns: Iterable[str]) -> Tuple[Dict[str, Optional[str]], Dict[str, str]]:
-    column_list = list(columns)
-    normalized_columns = {normalize_column_name(col): col for col in column_list}
+def suggest_column_mapping(
+    columns: Iterable[str], *, raw_headers: Optional[Iterable[object]] = None,
+) -> Tuple[Dict[str, Optional[str]], Dict[str, str]]:
+    # Match original headers, but return the unique labels used by the dialog.
+    labels = list(columns)
+    headers = labels if raw_headers is None else raw_headers
+    aliases = {key: _normalized_aliases(spec) for key, spec in FIELD_SPECS.items()}
+    exact = {key: [] for key in FIELD_SPECS}
+    partial = {key: [] for key in FIELD_SPECS}
+    for label, raw_header in zip(labels, headers, strict=True):
+        header = normalize_column_name(raw_header)
+        if not header:
+            continue
+        owners = [key for key, names in aliases.items() if header in names]
+        if owners:
+            if len(owners) == 1:
+                exact[owners[0]].append(label)
+            continue
+        # A column claimed by multiple fields cannot be assigned automatically.
+        candidates = [key for key, names in aliases.items() if any(name in header for name in names)]
+        if len(candidates) == 1:
+            partial[candidates[0]].append(label)
+
     suggestions: Dict[str, Optional[str]] = {key: None for key in FIELD_SPECS}
     reasons: Dict[str, str] = {}
-
-    for key, spec in FIELD_SPECS.items():
-        matched: Optional[str] = None
-        reason = "未识别，请手动选择"
-        aliases = _normalized_aliases(spec)
-
-        for alias in aliases:
-            if alias and alias in normalized_columns:
-                matched = normalized_columns[alias]
-                reason = f"自动识别为：{matched}"
-                break
-
-        if matched is None:
-            for col in column_list:
-                normalized_col = normalize_column_name(col)
-                if not normalized_col:
-                    continue
-                if any(alias and (alias in normalized_col or normalized_col in alias) for alias in aliases):
-                    matched = col
-                    reason = f"智能匹配为：{matched}"
-                    break
-
-        suggestions[key] = matched
-        reasons[key] = reason
-
+    for key in FIELD_SPECS:
+        matches = exact[key] or partial[key]
+        if len(matches) > 1:
+            reasons[key] = "有多个候选列，请手动选择"
+        elif not matches or (key == "测试结果" and not exact[key]):
+            # Never choose a writable column from a substring such as “状态说明”.
+            reasons[key] = "未识别，请手动选择"
+        else:
+            suggestions[key] = matches[0]
+            reason = "自动识别" if exact[key] else "智能匹配"
+            reasons[key] = f"{reason}为：{matches[0]}"
     return suggestions, reasons
+
+
+def validate_column_mapping(mapping: Dict[str, Optional[str]]) -> None:
+    """Reject shared columns, including when loaded without the mapping dialog."""
+    used = {}
+    for role, column in mapping.items():
+        if not column:
+            continue
+        if column in used:
+            raise ValueError(f"「{used[column]}」与「{role}」不能共用 Excel 列「{column}」，请分别选择。")
+        used[column] = role
 
 
 def format_column_preview(columns: Iterable[str]) -> str:

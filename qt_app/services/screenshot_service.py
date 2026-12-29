@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-import datetime as _dt
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 import time
 from typing import Optional
+
+
 class ScreenshotService:
     def __init__(self, temp_dir: Path, logger):
         self.temp_dir = Path(temp_dir)
@@ -29,9 +31,6 @@ class ScreenshotService:
     def capture_fullscreen(self, stem: str = "screenshot") -> Optional[Path]:
         from PySide6.QtGui import QGuiApplication
 
-        timestamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-        safe_stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in stem)[:50] or "screenshot"
-        path = self.temp_dir / f"{safe_stem}_{timestamp}.png"
         screen = QGuiApplication.primaryScreen()
         if screen is None:
             self.logger.log("截图失败：未检测到屏幕")
@@ -40,8 +39,18 @@ class ScreenshotService:
         if pixmap.isNull():
             self.logger.log("截图失败：系统返回空图像，请检查屏幕录制/截图权限")
             return None
-        if not pixmap.save(str(path), "PNG"):
-            self.logger.log(f"截图保存失败：{path}")
-            return None
+        safe_stem = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in stem)[:50] or "screenshot"
+        # Reserve a unique path across instances and close the handle before Qt opens it on Windows.
+        with NamedTemporaryFile(dir=self.temp_dir, prefix=f"{safe_stem}_", suffix=".png", delete=False) as temp:
+            path = Path(temp.name)
+        saved = False
+        try:
+            saved = pixmap.save(str(path), "PNG")
+            if not saved:
+                self.logger.log(f"截图保存失败：{path}")
+                return None
+        finally:
+            if not saved:
+                path.unlink(missing_ok=True)
         self.logger.log(f"截图保存：{path}")
         return path

@@ -11,6 +11,8 @@ import unicodedata
 from pathlib import Path
 from typing import Iterator
 
+REPORT_IMAGE_MM = 142.24
+CHECKPOINT_STYLE = "ScreenshotCheckpoint"
 INVALID_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|\r\n\t]+')
 _OUTPUT_LOCKS_GUARD = threading.Lock()
 _OUTPUT_LOCKS: dict[str, threading.RLock] = {}
@@ -95,17 +97,14 @@ class WordService:
         if marker and self._has_entry(doc, marker):
             return doc_path
 
-        checkpoint_paragraph = self._find_checkpoint(doc, checkpoint) if checkpoint else None
-        if checkpoint and checkpoint_paragraph is None:
-            checkpoint_paragraph = doc.add_paragraph(f"验证点：{checkpoint}")
-        section_end = self._next_checkpoint_element(checkpoint_paragraph) if checkpoint_paragraph is not None else None
+        section_end = self._checkpoint_end(doc, checkpoint) if checkpoint else None
         new_elements = []
         if step_note:
             for line in step_note.splitlines():
                 if line.strip():
                     new_elements.append(doc.add_paragraph(line.strip())._p)
         picture_paragraph = doc.add_paragraph()
-        inline_shape = picture_paragraph.add_run().add_picture(str(image_path), width=Mm(142.24))  # 5.6 in, within default A4 text width
+        inline_shape = picture_paragraph.add_run().add_picture(str(image_path), width=Mm(REPORT_IMAGE_MM))  # 5.6 in, within default A4 text width
         if marker:
             inline_shape._inline.docPr.set("descr", marker)
         new_elements.append(picture_paragraph._p)
@@ -225,20 +224,28 @@ class WordService:
         return any(shape._inline.docPr.get("descr") == marker for shape in doc.inline_shapes)
 
     @staticmethod
-    def _find_checkpoint(doc, checkpoint: str):
-        expected = f"验证点：{checkpoint}".strip()
-        return next((paragraph for paragraph in doc.paragraphs if paragraph.text.strip() == expected), None)
+    def _checkpoint_end(doc, checkpoint: str):
+        """Ensure a checkpoint exists and return the next heading, if any."""
+        from docx.enum.style import WD_STYLE_TYPE
 
-    @classmethod
-    def _next_checkpoint_element(cls, paragraph):
-        if paragraph is None:
-            return None
-        element = paragraph._p.getnext()
-        while element is not None:
-            text = "".join(element.xpath(".//w:t/text()"))
-            if text.startswith("验证点："):
-                return element
-            element = element.getnext()
+        styles = doc.styles
+        if CHECKPOINT_STYLE not in styles:
+            style = styles.add_style(CHECKPOINT_STYLE, WD_STYLE_TYPE.PARAGRAPH)
+            style.base_style = styles["Normal"]
+        else:
+            style = styles[CHECKPOINT_STYLE]
+
+        # Step notes may contain entire lines identical to checkpoint headings.
+        expected = f"验证点：{checkpoint}"
+        found = False
+        for paragraph in doc.paragraphs:
+            if paragraph._p.style != style.style_id:
+                continue
+            if found:
+                return paragraph._p
+            found = paragraph.text == expected
+        if not found:
+            doc.add_paragraph(expected, style=style)
         return None
 
     def _safe_filename(self, name: str) -> str:
