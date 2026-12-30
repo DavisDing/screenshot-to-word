@@ -28,7 +28,7 @@ Windows 首次安装默认使用 `%LOCALAPPDATA%\Programs\DesktopTestTool`。安
 <details>
 <summary><strong>统信 UOS / 银河麒麟安装、截图授权与卸载</strong></summary>
 
-需要支持 DEB 的桌面系统、匹配的 CPU 架构及 glibc 2.31 或更高版本。先在终端检查系统。
+当前 DEB 包要求 glibc 2.41 或更高版本。部分统信 UOS、银河麒麟版本可能不满足要求，下载前请先在终端检查 CPU 架构和 glibc 版本。
 
 ```bash
 dpkg --print-architecture

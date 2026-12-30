@@ -49,7 +49,7 @@ Architecture: {arch}
 Section: utils
 Priority: optional
 Maintainer: DavisDing <DavisDing@users.noreply.github.com>
-Depends: libc6 (>= 2.31), libstdc++6, libgl1, libegl1, libdbus-1-3, libfontconfig1, libx11-xcb1,
+Depends: libc6 (>= 2.41), libstdc++6, libgl1, libegl1, libdbus-1-3, libfontconfig1, libx11-xcb1,
  libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0,
  libxcb-render-util0, libxcb-shape0, libxcb-sync1, libxcb-xfixes0, libxcb-xkb1,
  libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libsm6, xdg-utils

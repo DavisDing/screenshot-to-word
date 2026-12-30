@@ -41,7 +41,7 @@ class LinuxPackages(unittest.TestCase):
                 stage(source, root, "v2.1.0", arch)
                 control = (root / "DEBIAN/control").read_text()
                 self.assertIn(f"Architecture: {arch}\n", control)
-                self.assertIn("libc6 (>= 2.31)", control)
+                self.assertIn("libc6 (>= 2.41)", control)
                 desktop = (root / "usr/share/applications/screenshot-to-word.desktop").read_text(encoding="utf-8")
                 self.assertIn("Exec=/opt/screenshot-to-word/DesktopTestTool", desktop)
                 self.assertTrue((root / "usr/share/pixmaps/screenshot-to-word.png").is_file())

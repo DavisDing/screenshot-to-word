@@ -4,10 +4,10 @@ set -euo pipefail
 : "${BUILD_VERSION:?Missing build version}"
 : "${DEB_ARCH:?Missing Debian architecture}"
 test "$(dpkg --print-architecture)" = "$DEB_ARCH"
-test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.31"
+test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.41"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update
-apt-get install -y --no-install-recommends \
+apt-get -o Acquire::Retries=3 -o APT::Update::Error-Mode=any update
+apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
   binutils git desktop-file-utils xauth xvfb xdotool dbus python3-dbus python3-gi fonts-noto-cjk \
   libgl1 libegl1 libdbus-1-3 libfontconfig1 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 \
   libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 \

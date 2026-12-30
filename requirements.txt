@@ -1,5 +1,5 @@
 PySide6==6.12.1 ; sys_platform != "linux"
-# Linux builds use Python 3.12 and the Qt wheels available for ARM64 glibc 2.31.
+# Linux builds use Python 3.12 with Qt wheels for both amd64 and arm64.
 PySide6==6.8.0.1 ; sys_platform == "linux"
 openpyxl==3.1.5
 python-docx==1.2.0

@@ -74,7 +74,9 @@ python scripts/check_bundle.py dist/DesktopTestTool.app
 
 ### Linux
 
-使用工作流的 linux 任务，在对应架构的临时 Docker 容器中执行 [build_linux.sh](../scripts/build_linux.sh)。脚本会安装系统软件包、创建测试账号并安装 DEB，不能直接在日常工作机运行。目标通过 `DEB_ARCH` 与 `BUILD_VERSION` 传入，容器检查架构和 glibc 2.31，[make_deb.py](../scripts/make_deb.py) 再核对 ELF 架构。
+工作流的 linux 任务在 amd64 和 arm64 上使用按摘要固定的 Debian 13（Trixie）镜像 `python:3.12-slim-trixie`。仅在临时容器中执行 [build_linux.sh](../scripts/build_linux.sh)，脚本会安装系统软件包、创建测试账号并安装 DEB，不能直接在日常工作机运行。
+
+目标通过 `DEB_ARCH` 与 `BUILD_VERSION` 传入。构建脚本检查架构和 glibc 2.41，[make_deb.py](../scripts/make_deb.py) 再核对 ELF 架构并声明 `libc6 (>= 2.41)`。
 
 [安装冒烟](../scripts/smoke_linux.py) 用普通账号在 Xvfb 下检查已安装程序的窗口和版本日志，另用截图服务验证 X11 抓图、用隔离的 D-Bus 测试服务验证 Portal 通信。统信 UOS、银河麒麟的真实桌面授权和目标 CPU 需另验。
 
