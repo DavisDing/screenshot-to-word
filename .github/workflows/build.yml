@@ -192,6 +192,24 @@ jobs:
             throw "Start menu shortcut not found: $shortcut"
           }
 
+      - name: Test custom Windows installation directory
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path 'dist/DesktopTestTool-windows-setup.exe').Path
+          $directory = Join-Path $env:RUNNER_TEMP 'Custom Apps\DesktopTestTool'
+          $options = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR="{0}"' -f $directory
+          $install = Start-Process -FilePath $setup -ArgumentList $options -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Custom installation failed with code $($install.ExitCode)" }
+          $exe = Join-Path $directory 'DesktopTestTool.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Missing executable in custom directory: $exe"
+          }
+          $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Screenshot To Word.lnk'
+          $link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+          if ($link.TargetPath -ne $exe -or $link.WorkingDirectory -ne $directory) {
+            throw "Start menu shortcut does not use $directory"
+          }
+
       - name: Upload Windows installer
         uses: actions/upload-artifact@v7.0.2
         with:

@@ -15,6 +15,13 @@ from scripts.check_bundle import check_contents, REQUIRED_MODULES
 
 
 class BundleChecksTests(unittest.TestCase):
+    def test_windows_installer_shows_directory_choice_for_current_user(self):
+        lines = (ROOT / "installer/windows.iss").read_text(encoding="utf-8").splitlines()
+        setup = lines[lines.index("[Setup]") + 1:lines.index("[Files]")]
+        self.assertIn("DisableDirPage=no", setup)
+        self.assertIn(r"DefaultDirName={localappdata}\Programs\DesktopTestTool", setup)
+        self.assertIn("PrivilegesRequired=lowest", setup)
+
     def test_windows_installer_icon_is_ico(self):
         installer = ROOT / "installer/windows.iss"
         setting = next(
@@ -54,7 +61,8 @@ class BundleChecksTests(unittest.TestCase):
                 self.assertTrue(check_contents(paths, REQUIRED_MODULES, "win32"))
 
     def test_missing_delayed_import_or_pillow_fails(self):
-        for missing in ("qt_app.services.word_service", "PIL.Image", "PySide6.support.deprecated"):
+        for missing in ("qt_app.services.word_service", "qt_app.ui.log_view", "qt_app.ui.folder_button",
+                        "PIL.Image", "PySide6.support.deprecated"):
             with self.subTest(missing=missing):
                 errors = check_contents(self.paths("darwin"), REQUIRED_MODULES - {missing}, "darwin")
                 self.assertIn(f"Missing bundled module: {missing}", errors)

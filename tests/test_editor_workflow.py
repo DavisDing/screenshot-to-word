@@ -106,17 +106,22 @@ class EditorWorkflow(unittest.TestCase):
         self.assertEqual(Preferences.load(self.path).keys, DEFAULT_KEYS)
         self.assertEqual(Preferences.load(self.path).number_start, 7)
 
-    def test_settings_menu_and_failure_do_not_replace_live_values(self):
+    def test_settings_tabs_and_failure_do_not_replace_live_values(self):
         win = self.show(MainWindow(self.base, self.logger))
         seen = []
 
         def open_dialog(dialog):
+            dialog.show()
+            self.app.processEvents()
             seen.append(dialog.tabs.currentIndex())
-            return QDialog.DialogCode.Rejected
+            bar = dialog.tabs.tabBar()
+            QTest.mouseClick(bar, LEFT, pos=bar.tabRect(1).center())
+            seen.append(dialog.tabs.currentIndex())
+            dialog.reject()
+            return dialog.result()
 
         with patch.object(SettingsDialog, "exec", open_dialog):
-            for action in win.settings_btn.menu().actions():
-                action.trigger()
+            win.settings_btn.click()
         self.assertEqual(seen, [0, 1])
         dlg = SettingsDialog(win.prefs, self.base, win)
         dlg.opacity.setValue(80)

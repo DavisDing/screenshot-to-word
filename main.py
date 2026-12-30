@@ -48,6 +48,9 @@ def main() -> int:
         return 1
 
     app = QApplication(sys.argv)
+    if sys.platform == "win32":
+        # Use one set of control metrics and focus rings across Windows themes.
+        app.setStyle("Fusion")
     app.setApplicationName(APP_TITLE)
     app.setApplicationVersion(APP_VERSION)
     icon = app_icon()

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any, Optional
-import html
 
 from PySide6.QtCore import QTimer, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -10,19 +9,19 @@ from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
     QFrame,
-    QMenu,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
 from qt_app.services.logger import AppLogger
 from qt_app.services.paths import ensure_app_dirs, get_temp_dir, get_resource_path
+from qt_app.ui.folder_button import FolderButton
+from qt_app.ui.log_view import LogView
 from qt_app.ui.icons import app_icon, symbol
 from qt_app.ui.preferences import Preferences
 from qt_app.ui.settings_dialog import SettingsDialog
@@ -46,124 +45,121 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(icon)
         self.setWindowTitle(f"Screenshot To Word {VERSION_LABEL}")
         self.settings_path = self.base_path / "settings.json"
-        self.resize(1100, 720)
-        self.setMinimumSize(860, 560)
+        available = self.screen().availableGeometry()
+        self.resize(min(1000, available.width() - 48), min(704, available.height() - 72))
+        self.setMinimumSize(780, 560)
         self._build_ui()
-        self.logger.set_sink(self._append_log)
+        self.logger.set_sink(self.log_view.received.emit)
         try:
             self.prefs = Preferences.load(self.settings_path)
         except (ValueError, OSError) as exc:
             self.prefs = Preferences()
             self.logger.log(f"[错误] 读取设置失败，已使用默认值。{exc}")
+        self._refresh_folders()
         self.logger.log(f"[启动] 已就绪 · {VERSION_LABEL}")
 
     def _build_ui(self) -> None:
         root = QWidget()
         root.setObjectName("AppRoot")
         self.setCentralWidget(root)
-        main = QHBoxLayout(root)
-        main.setContentsMargins(0, 0, 0, 0)
-        main.setSpacing(0)
-
-        sidebar = QFrame()
-        sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(232)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(14, 26, 14, 18)
-        side.setSpacing(8)
-
-        def section(name):
-            label = QLabel(name)
-            label.setObjectName("SidebarSection")
-            side.addWidget(label)
-
-        def navigation(name, icon, callback, active=False):
-            button = QPushButton(symbol(icon, "#ffffff" if active else "#136dea"), "  " + name)
-            button.setObjectName("ActiveNav" if active else "GhostButton")
-            button.clicked.connect(callback)
-            side.addWidget(button)
-            return button
-
-        section("工作区")
-        navigation("开始执行", "camera", self.select_and_run, True)
-        side.addSpacing(18)
-        section("文件夹")
-        for name, folder in (("Excel 输入", "excel_input"), ("Word 输出", "word_output")):
-            path = self.base_path / folder
-            btn = navigation(name, "folder", lambda checked=False, target=path: self.open_dir(target))
-            btn.setToolTip(str(path))
-        side.addStretch()
-        navigation("GitHub", "github", lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
-        self.settings_btn = QPushButton(symbol("settings", "#136dea"), "  设置")
-        self.settings_btn.setObjectName("GhostButton")
-        menu = QMenu(self.settings_btn)
-        menu.addAction("执行与标注…", self.open_settings)
-        menu.addAction("快捷键…", lambda: self.open_settings(True))
-        self.settings_btn.setMenu(menu)
-        side.addWidget(self.settings_btn)
-        section(VERSION_LABEL)
-        main.addWidget(sidebar)
-
-        content = QVBoxLayout()
-        content.setContentsMargins(38, 22, 38, 22)
-        content.setSpacing(10)
-        main.addLayout(content, stretch=1)
+        main = QVBoxLayout(root)
+        main.setContentsMargins(28, 16, 28, 24)
+        main.setSpacing(16)
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        logo = QLabel()
+        logo.setObjectName("Mark")
+        logo.setFixedSize(32, 32)
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo.setPixmap(symbol("camera").pixmap(20, 20))
+        header.addWidget(logo)
         title = QLabel("Screenshot To Word")
-        title.setObjectName("SectionTitle")
-        content.addWidget(title)
-        content.addStretch(1)
-        center = Qt.AlignmentFlag.AlignHCenter
-        hero = QLabel()
-        hero.setPixmap(QPixmap(str(get_resource_path("assets/hero.png"))).scaledToHeight(
-            176, Qt.TransformationMode.SmoothTransformation))
-        content.addWidget(hero, alignment=center)
+        title.setObjectName("Brand")
+        header.addWidget(title)
+        version = QLabel(VERSION_LABEL)
+        version.setObjectName("Caption")
+        header.addWidget(version)
+        header.addStretch()
+        github = QPushButton(symbol("github", "#4c5564"), " GitHub")
+        github.setObjectName("ToolbarButton")
+        github.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
+        header.addWidget(github)
+        self.settings_btn = QPushButton(symbol("settings", "#303846"), " 设置")
+        self.settings_btn.setObjectName("ToolbarButton")
+        self.settings_btn.clicked.connect(self.open_settings)
+        header.addWidget(self.settings_btn)
+        main.addLayout(header)
+
+        self.workspace = QWidget()
+        work = QVBoxLayout(self.workspace)
+        work.setContentsMargins(0, 0, 0, 0)
+        work.setSpacing(16)
+        banner = QFrame()
+        banner.setObjectName("Banner")
+        hero = QHBoxLayout(banner)
+        hero.setContentsMargins(34, 18, 34, 18)
+        content = QVBoxLayout()
+        content.setSpacing(10)
+        content.addStretch()
         heading = QLabel("生成测试截图报告")
         heading.setObjectName("HeroTitle")
-        content.addWidget(heading, alignment=center)
-        description = QLabel("逐步截图并标注，自动写入 Word 并更新 Excel 执行状态。")
-        description.setObjectName("MutedLabel")
-        content.addWidget(description, alignment=center)
-        content.addSpacing(12)
-        self.start_btn = QPushButton(symbol("folder"), "选择 Excel")
+        content.addWidget(heading)
+        description = QLabel("逐项截图并标注，自动生成 Word 报告并回写 Excel。")
+        description.setObjectName("Subtitle")
+        description.setWordWrap(True)
+        content.addWidget(description)
+        content.addSpacing(10)
+        actions = QHBoxLayout()
+        actions.setSpacing(14)
+        self.start_btn = QPushButton(symbol("folder"), " 选择 Excel")
         self.start_btn.setObjectName("PrimaryButton")
-        self.start_btn.setFixedSize(196, 48)
+        self.start_btn.setFixedSize(158, 44)
         self.start_btn.clicked.connect(self.select_and_run)
-        content.addWidget(self.start_btn, alignment=center)
+        actions.addWidget(self.start_btn)
         formats = QLabel("支持 .xlsx 和 .xlsm")
-        formats.setObjectName("MutedLabel")
-        content.addWidget(formats, alignment=center)
-        content.addStretch(2)
-        log_toggle = QPushButton("运行日志   ⌄")
-        log_toggle.setObjectName("LogToggle")
-        log_toggle.setCheckable(True)
-        log_toggle.setChecked(True)
-        content.addWidget(log_toggle)
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setMinimumHeight(80)
-        self.log_view.setMaximumHeight(142)
-        content.addWidget(self.log_view, 1)
-        log_toggle.toggled.connect(self.log_view.setVisible)
-        log_toggle.toggled.connect(lambda on: log_toggle.setText("运行日志   ⌄" if on else "运行日志   ›"))
+        formats.setObjectName("Caption")
+        actions.addWidget(formats)
+        actions.addStretch()
+        content.addLayout(actions)
+        content.addStretch()
+        hero.addLayout(content, 1)
+        art = QLabel()
+        pixmap = QPixmap(str(get_resource_path("assets/hero.png"))).scaledToHeight(
+            368, Qt.TransformationMode.SmoothTransformation)
+        pixmap.setDevicePixelRatio(2)
+        art.setPixmap(pixmap)
+        hero.addWidget(art)
+        work.addWidget(banner)
 
-    def open_settings(self, shortcuts=False):
-        dialog = SettingsDialog(self.prefs, self.settings_path, self, shortcuts)
+        shortcuts = QHBoxLayout()
+        shortcuts.setSpacing(16)
+        self.input_btn = FolderButton()
+        self.output_btn = FolderButton(output=True)
+        for button in (self.input_btn, self.output_btn):
+            button.clicked.connect(lambda checked=False, link=button: self.open_dir(link.path))
+            shortcuts.addWidget(button, 1)
+        work.addLayout(shortcuts)
+        main.addWidget(self.workspace)
+        self.log_view = LogView()
+        self.log_view.open_folder.connect(lambda: self.open_dir(self.logger.log_file.parent))
+        self.log_view.expanded.connect(self.workspace.setHidden)
+        main.addWidget(self.log_view, 1)
+        self.start_btn.setFocus()
+
+    def _refresh_folders(self):
+        source, target = self.prefs.folders(self.base_path)
+        self.input_btn.set_path(source)
+        self.output_btn.set_path(target)
+        if self.word_service is not None:
+            self.word_service.output_dir = target
+
+    def open_settings(self):
+        dialog = SettingsDialog(self.prefs, self.settings_path, self)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.prefs = dialog.prefs
+            self._refresh_folders()
             self.logger.log("[设置] 已更新偏好设置")
         dialog.deleteLater()
-
-    def _append_log(self, line: str) -> None:
-        color = self._log_color(line)
-        safe = html.escape(line)
-        self.log_view.append(f'<div style="margin:2px 0; color:{color};">{safe}</div>')
-
-    def _log_color(self, line: str) -> str:
-        if any(k in line for k in ("失败", "异常", "错误", "[错误]")):
-            return "#dc2626"
-        if any(k in line for k in ("截图", "标注", "Excel", "Word", "完成", "保存")):
-            return "#1e40af"
-        return "#475569"
 
     def _ensure_runtime_services(self) -> None:
         """Lazy-load heavy runtime dependencies after the first user action.
@@ -171,6 +167,7 @@ class MainWindow(QMainWindow):
         openpyxl/python-docx/PySide screenshot modules noticeably slow down frozen app startup;
         delaying them keeps the main window responsive sooner.
         """
+        self.prefs.check_folders(self.base_path)
         if self.excel_service is not None:
             return
         self.start_btn.setEnabled(False)
@@ -180,12 +177,15 @@ class MainWindow(QMainWindow):
             from qt_app.services.screenshot_service import ScreenshotService
             from qt_app.services.word_service import WordService
 
+            _, output_dir = self.prefs.folders(self.base_path)
+            screenshots = ScreenshotService(get_temp_dir(self.base_path), self.logger)
+            reports = WordService(output_dir, self.logger)
             self.excel_service = ExcelService(self.logger)
-            self.screenshot_service = ScreenshotService(get_temp_dir(self.base_path), self.logger)
-            self.word_service = WordService(self.base_path / "word_output", self.logger)
+            self.screenshot_service = screenshots
+            self.word_service = reports
         finally:
             self.start_btn.setEnabled(True)
-            self.start_btn.setText("选择 Excel")
+            self.start_btn.setText(" 选择 Excel")
 
     def select_and_run(self) -> None:
         try:
@@ -197,7 +197,7 @@ class MainWindow(QMainWindow):
         assert self.excel_service is not None
         assert self.screenshot_service is not None
         assert self.word_service is not None
-        excel_dir = self.base_path / "excel_input"
+        excel_dir, _ = self.prefs.folders(self.base_path)
         file_name, _ = QFileDialog.getOpenFileName(
             self,
             "选择 Excel 用例文件",
@@ -273,5 +273,6 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: app.setQuitOnLastWindowClosed(True))
 
     def open_dir(self, path: Path) -> None:
-        path.mkdir(parents=True, exist_ok=True)
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        if not path.is_dir() or not QDesktopServices.openUrl(QUrl.fromLocalFile(str(path))):
+            self.logger.log(f"[错误] 无法打开文件夹：{path}")
+            QMessageBox.warning(self, "无法打开文件夹", f"请检查文件夹是否存在且可以访问。\n{path}")

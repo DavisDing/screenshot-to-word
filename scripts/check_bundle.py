@@ -12,6 +12,8 @@ REQUIRED_MODULES = {
     "qt_app.services.word_service",
     "qt_app.services.screenshot_service",
     "qt_app.ui.main_window",
+    "qt_app.ui.folder_button",
+    "qt_app.ui.log_view",
     "qt_app.ui.excel_mapping_dialog",
     "qt_app.ui.control_window",
     "qt_app.ui.annotator_window",

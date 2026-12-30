@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 import json
+import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from PySide6.QtCore import QIODevice, QSaveFile, Qt
 from PySide6.QtGui import QColor, QKeySequence
@@ -99,6 +101,27 @@ class Preferences:
     initial_tool: str = "rect"
     number_start: int = 1
     opacity: int = 96
+    input_dir: str = ""
+    output_dir: str = ""
+
+    def folders(self, base: Path) -> tuple[Path, Path]:
+        return (Path(self.input_dir) if self.input_dir else base / "excel_input",
+                Path(self.output_dir) if self.output_dir else base / "word_output")
+
+    def check_folders(self, base: Path) -> None:
+        """Check at save/run time so an offline drive never resets preferences on load."""
+        source, target = self.folders(base)
+        for title, path, custom in (("Excel 输入", source, self.input_dir),
+                                    ("Word 输出", target, self.output_dir)):
+            if not custom:
+                path.mkdir(parents=True, exist_ok=True)
+            if not path.is_dir() or not os.access(path, os.R_OK | os.X_OK):
+                raise OSError(f"{title}文件夹不存在或无法访问，请在设置中重新选择。\n{path}")
+        try:
+            with NamedTemporaryFile(dir=target, prefix=".s2w-check-"):
+                pass
+        except OSError as exc:
+            raise OSError(f"Word 输出文件夹不可写，请在设置中重新选择。\n{target}") from exc
 
     @classmethod
     def load(cls, path: Path) -> Preferences:
@@ -116,6 +139,9 @@ class Preferences:
             raise ValueError(f"设置文件格式有误，已使用默认值。{exc}") from exc
 
     def validate(self):
+        for value in (self.input_dir, self.output_dir):
+            if not isinstance(value, str) or "\x00" in value or (value and not Path(value).is_absolute()):
+                raise ValueError("请选择有效的文件夹绝对路径")
         self.keys = validate_keys(self.keys)
         if self.initial_tool not in TOOLS or type(self.remember) is not bool:
             raise ValueError("默认工具设置无效")

@@ -111,8 +111,9 @@ class ControlWindow(QDialog):
         card = QFrame()
         card.setObjectName("FloatingCard")
         self.fields_layout = QVBoxLayout(card)
-        self.fields_layout.setContentsMargins(12, 10, 12, 10)
-        self.fields_layout.setSpacing(6)
+        self.fields_layout.setContentsMargins(16, 16, 16, 16)
+        self.fields_layout.setSpacing(12)
+        self.fields_layout.setAlignment(Qt.AlignmentFlag.AlignTop)
         for key, name in [
             ("case", "用例"),
             ("checkpoint", "验证点"),
@@ -129,12 +130,14 @@ class ControlWindow(QDialog):
         root.addWidget(self.fields_scroll, stretch=1)
 
         buttons1 = QHBoxLayout()
+        buttons1.setSpacing(8)
         capture_key = shortcut_text(self.prefs.keys["capture"])
         self.capture_btn = QPushButton(symbol("camera"), f"截图并标注   {capture_key}".rstrip())
         self.capture_btn.setObjectName("PrimaryButton")
         self.capture_btn.clicked.connect(self.capture_and_annotate)
         self.finish_btn = QPushButton("下一条")
         self.finish_btn.clicked.connect(self.finish_current)
+        self.finish_btn.setMinimumHeight(self.capture_btn.sizeHint().height())
         buttons1.addWidget(self.capture_btn, stretch=2)
         buttons1.addWidget(self.finish_btn, stretch=1)
         root.addLayout(buttons1)
