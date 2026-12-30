@@ -1,4 +1,4 @@
-# Shared Windows/macOS onedir build. Keep Qt's official dependency/plugin hooks;
+# Shared Windows/macOS/Linux onedir build. Keep Qt's official dependency/plugin hooks;
 # collecting every PySide6 submodule also collects unused Qt application stacks.
 import sys
 from pathlib import Path
@@ -58,7 +58,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    icon=str(root / ("icon.icns" if is_macos else "icon.ico")),
+    icon=None if sys.platform == "linux" else str(root / ("icon.icns" if is_macos else "icon.ico")),
 )
 bundle = COLLECT(
     exe,
@@ -74,4 +74,5 @@ if is_macos:
         name="DesktopTestTool.app",
         icon=str(root / "icon.icns"),
         bundle_identifier=None,
+        info_plist={"CFBundleName": "Screenshot To Word", "CFBundleDisplayName": "Screenshot To Word"},
     )

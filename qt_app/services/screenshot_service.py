@@ -1,9 +1,23 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import sys
 from tempfile import NamedTemporaryFile
 import time
 from typing import Optional
+
+
+class CaptureCancelled(Exception):
+    """The user dismissed the desktop screenshot request."""
+
+
+def use_portal(platform_name: str) -> bool:
+    # An XWayland client can only see X windows, not the whole desktop.
+    return sys.platform == "linux" and (
+        platform_name.startswith("wayland")
+        or (platform_name == "xcb" and os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland")
+    )
 
 
 class ScreenshotService:
@@ -35,7 +49,11 @@ class ScreenshotService:
         if screen is None:
             self.logger.log("截图失败：未检测到屏幕")
             return None
-        pixmap = screen.grabWindow(0)
+        if use_portal(QGuiApplication.platformName()):
+            from qt_app.services.portal import capture_desktop
+            pixmap = capture_desktop()
+        else:
+            pixmap = screen.grabWindow(0)
         if pixmap.isNull():
             self.logger.log("截图失败：系统返回空图像，请检查屏幕录制/截图权限")
             return None

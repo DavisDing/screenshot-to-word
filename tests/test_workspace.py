@@ -13,6 +13,7 @@ from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
+from PySide6.QtGui import QAction, QKeySequence
 
 from qt_app.services.logger import AppLogger
 from qt_app.ui.main_window import MainWindow
@@ -186,6 +187,41 @@ class WorkspaceTests(unittest.TestCase):
         log.toggle.click()
         self.assertFalse(self.win.workspace.isHidden())
         self.assertIn("测试成功", self.logger.log_file.read_text(encoding="utf-8"))
+
+    def test_system_appearance_preserves_log_filter_and_updates_existing_rows(self):
+        log = self.win.log_view
+        self.logger.log("[错误] 无法保存")
+        log.level.setCurrentText("错误")
+        previous = log.toPlainText()
+        light = log.table.item(1, 1).foreground().color()
+        try:
+            self.win.apply_appearance(Qt.ColorScheme.Dark)
+            self.assertNotEqual(log.table.item(1, 1).foreground().color(), light)
+            self.logger.log("[错误] 第二条")
+            self.assertEqual(log.table.item(1, 1).foreground(), log.table.item(2, 1).foreground())
+            self.assertTrue(log.toPlainText().startswith(previous))
+            self.assertNotIn("[启动]", log.toPlainText())
+        finally:
+            self.win.apply_appearance(Qt.ColorScheme.Light)
+        self.assertEqual(log.table.item(1, 1).foreground().color(), light)
+
+    def test_mac_settings_action_and_window_modality(self):
+        with patch("qt_app.ui.main_window.sys.platform", "darwin"):
+            window = MainWindow(self.base, self.logger)
+            self.addCleanup(window.close)
+            actions = [a for a in window.findChildren(QAction)
+                       if a.menuRole() == QAction.MenuRole.PreferencesRole]
+            self.assertEqual(len(actions), 1)
+            self.assertEqual(actions[0].shortcut(), QKeySequence("Ctrl+,"))
+            opened = []
+
+            def inspect_dialog(dialog):
+                opened.append(dialog.windowModality())
+                return 0
+
+            with patch.object(SettingsDialog, "exec", inspect_dialog):
+                actions[0].trigger()
+            self.assertEqual(opened, [Qt.WindowModality.WindowModal])
 
     def test_small_window_long_paths_and_switch_keyboard(self):
         self.win.resize(780, 560)

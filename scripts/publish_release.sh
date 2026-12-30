@@ -8,6 +8,8 @@ packages=(
   DesktopTestTool-windows-setup.exe
   DesktopTestTool-windows.zip
   DesktopTestTool-macos.zip
+  DesktopTestTool-linux-amd64.deb
+  DesktopTestTool-linux-arm64.deb
 )
 for package in "${packages[@]}"; do
   if [ ! -f "release-assets/$package" ] || [ ! -s "release-assets/$package" ]; then
@@ -38,4 +40,4 @@ gh release create "$RELEASE_TAG" \
   release-assets/SHA256SUMS.txt \
   --target "$RELEASE_SHA" \
   --title "Release $RELEASE_TAG" \
-  --notes "Automated desktop release for Windows and macOS."
+  --notes "Automated desktop release for Windows, macOS and Linux (amd64, arm64)."

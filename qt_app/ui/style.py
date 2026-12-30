@@ -125,3 +125,42 @@ QPushButton#LogTitle:focus, QPushButton#ResetFolders:focus, QPushButton#FolderLi
 QPushButton#ToolbarButton:focus, QPushButton#IconButton:focus, QPushButton#TextButton:focus,
 QPushButton:focus, QTabBar::tab:selected:focus, QToolButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus { border:1px solid #4b9eff; }
 """.replace("ARROW_ICON", _ARROW_ICON)
+
+# Keep the editor canvas and annotation colours independent of the desktop theme.
+DARK_QSS = APP_QSS + """
+QWidget { color:#f3f4f8; }
+QMainWindow, QDialog, QScrollArea, QWidget#AppRoot, QWidget#SettingsPage { background:#1c1d20; }
+QWidget#Paper, QFrame#Log, QFrame#Group, QFrame#FloatingCard, QPushButton#FolderLink {
+    background:#292a2f; border-color:#3a3c42;
+}
+QFrame#Banner {
+    background:qlineargradient(x1:0,y1:0,x2:1,y2:0.45,stop:0 #213047,stop:1 #293e65);
+}
+QLabel#HeroTitle { color:#f6f9ff; }
+QLabel#Subtitle { color:#d6e1f2; }
+QLabel#Caption, QLabel#PanelKey, QLabel#MutedLabel, QLabel#GroupTitle { color:#b8bfcc; }
+QLabel#Link, QPushButton#ResetFolders, QPushButton#TextButton, QPushButton#Skip { color:#78b9ff; }
+QLabel#Error, QPushButton#DangerButton { color:#ff858e; }
+QFrame#Separator { background:#404147; }
+QPushButton, QToolButton { background:#393a41; color:#f5f6fa; }
+QPushButton:hover, QToolButton:hover { background:#45474e; }
+QPushButton:pressed, QToolButton:pressed { background:#51545e; }
+QPushButton#FolderChoice:hover, QPushButton#FolderLink:hover { background:#323641; border-color:#536b89; }
+QPushButton#LogTitle:hover, QPushButton#ToolbarButton:hover, QPushButton#IconButton:hover,
+QPushButton#TextButton:hover, QPushButton#Skip:hover, QPushButton#ResetFolders:hover { background:#383b44; }
+QPushButton#DangerButton:hover { background:#49292e; }
+QPushButton#LogTitle:pressed, QPushButton#ToolbarButton:pressed, QPushButton#IconButton:pressed,
+QPushButton#TextButton:pressed, QPushButton#ResetFolders:pressed, QPushButton#FolderChoice:pressed,
+QPushButton#FolderLink:pressed { background:#41536b; }
+QPushButton:disabled, QPushButton#PrimaryButton:disabled { background:#303138; color:#969aa5; }
+QComboBox, QSpinBox, QLineEdit { background:#393b42; color:#f7f8fa; }
+QComboBox QAbstractItemView, QMenu, QToolTip { color:#f2f3f6; background:#313339; border-color:#494c53; }
+QFrame#Log QTableWidget, QPlainTextEdit {
+    background:#292a2f; selection-background-color:#304f79; selection-color:white;
+}
+QFrame#Log QTableWidget::item:hover:!selected { background:#35373e; }
+QTabBar::tab, QProgressBar, QSlider::groove:horizontal { background:#34363c; }
+QTabBar::tab:hover { background:#44474f; }
+QTabBar::tab:selected { background:#52555f; border-color:#626671; }
+QScrollBar::handle:vertical { background:#686b75; }
+"""

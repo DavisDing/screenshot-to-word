@@ -19,16 +19,9 @@ def parse_line(line):
     match = _PREFIX.match(line)
     time, tag = match.groups() if match else ("", "")
     message = line[match.end():] if match else line
-    if tag == "警告":
-        color = "#a45700"
-    elif tag in ("错误", "未处理异常") or (not tag and message.startswith(("截图失败", "截图保存失败"))):
-        tag, color = "错误", "#c52d37"
-    elif tag == "完成":
-        color = "#087a50"
-    else:
-        tag = tag or ("Excel" if message.startswith("Excel") else "信息")
-        color = "#1464cf"
-    return time, tag, color, message
+    if tag == "未处理异常" or (not tag and message.startswith(("截图失败", "截图保存失败"))):
+        tag = "错误"
+    return time, tag or ("Excel" if message.startswith("Excel") else "信息"), message
 
 
 class LogView(QFrame):
@@ -39,6 +32,7 @@ class LogView(QFrame):
     def __init__(self):
         super().__init__()
         self.setObjectName("Log")
+        self.dark = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 10)
         layout.setSpacing(8)
@@ -59,7 +53,7 @@ class LogView(QFrame):
         self.search = QLineEdit()
         self.search.setAccessibleName("搜索日志")
         self.search.setPlaceholderText("搜索日志")
-        self.search.addAction(symbol("search", "#6b7380"), QLineEdit.ActionPosition.LeadingPosition)
+        self.search_icon = self.search.addAction(symbol("search", "#6b7380"), QLineEdit.ActionPosition.LeadingPosition)
         self.search.setClearButtonEnabled(True)
         self.search.setMaximumWidth(210)
         self.search.textChanged.connect(self._filter)
@@ -82,7 +76,7 @@ class LogView(QFrame):
             return button
 
         self.copy_btn = action("copy", "复制选中记录，未选择时复制全部可见记录", self.copy)
-        action("folder", "打开日志文件夹", self.open_folder.emit)
+        self.folder_btn = action("folder", "打开日志文件夹", self.open_folder.emit)
         self.expand_btn = action("expand", "展开日志", None)
         self.expand_btn.setCheckable(True)
         self.expand_btn.toggled.connect(self._expand)
@@ -117,13 +111,38 @@ class LogView(QFrame):
         QShortcut(QKeySequence.StandardKey.Find, self, activated=self._find)
         self.received.connect(self.append)
 
+    def set_dark(self, dark):
+        self.dark = dark
+        ink = "#c9d1dd" if dark else "#474e59"
+        self.search_icon.setIcon(symbol("search", ink))
+        self.copy_btn.setIcon(symbol("copy", ink))
+        self.folder_btn.setIcon(symbol("folder", ink))
+        self._refresh_icons()
+        for row in range(self.table.rowCount()):
+            self._color_row(row)
+
+    def _refresh_icons(self):
+        ink = "#c9d1dd" if self.dark else "#59616f"
+        self.toggle.setIcon(symbol("down" if self.toggle.isChecked() else "chevron", ink))
+        self.expand_btn.setIcon(symbol("collapse" if self.expand_btn.isChecked() else "expand", ink))
+
+    def _color_row(self, row):
+        tag = self.table.item(row, 1).text()
+        light, dark = {
+            "完成": ("#087a50", "#5ad9a2"),
+            "警告": ("#a45700", "#ffbd66"),
+            "错误": ("#c52d37", "#ff858e"),
+        }.get(tag, ("#1464cf", "#78b9ff"))
+        self.table.item(row, 0).setForeground(QColor("#b8bfcc" if self.dark else "#666e7b"))
+        self.table.item(row, 1).setForeground(QColor(dark if self.dark else light))
+
     def _find(self):
         self.toggle.setChecked(True)
         self.search.setFocus()
         self.search.selectAll()
 
     def _toggle(self, opened):
-        self.toggle.setIcon(symbol("down" if opened else "chevron", "#687184"))
+        self._refresh_icons()
         self.toggle.setToolTip("折叠日志" if opened else "显示日志")
         if not opened:
             self.expand_btn.setChecked(False)
@@ -136,7 +155,7 @@ class LogView(QFrame):
     def _expand(self, checked):
         if checked:
             self.toggle.setChecked(True)
-        self.expand_btn.setIcon(symbol("collapse" if checked else "expand", "#474e59"))
+        self._refresh_icons()
         text = "收起日志" if checked else "展开日志"
         self.expand_btn.setToolTip(text)
         self.expand_btn.setAccessibleName(text)
@@ -151,11 +170,10 @@ class LogView(QFrame):
             table.removeRow(0)
         row = table.rowCount()
         table.insertRow(row)
-        time, tag, color, message = parse_line(line)
-        for col, (value, ink) in enumerate(((time, "#666e7b"), (tag, color), (" ".join(message.splitlines()), "#242830"))):
-            item = QTableWidgetItem(value)
-            item.setForeground(QColor(ink))
-            table.setItem(row, col, item)
+        time, tag, message = parse_line(line)
+        for col, value in enumerate((time, tag, " ".join(message.splitlines()))):
+            table.setItem(row, col, QTableWidgetItem(value))
+        self._color_row(row)
         table.item(row, 0).setData(Qt.ItemDataRole.UserRole, line)
         self._filter_row(row)
         self._update_count()

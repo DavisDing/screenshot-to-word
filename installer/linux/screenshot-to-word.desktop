@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot To Word
+Name[zh_CN]=截图测试报告
+Comment=Capture and annotate test steps from Excel for Word reports
+Comment[zh_CN]=读取 Excel 用例，截图标注并生成 Word 报告
+Exec=/opt/screenshot-to-word/DesktopTestTool
+Icon=screenshot-to-word
+Terminal=false
+Categories=Office;Utility;
+StartupNotify=false

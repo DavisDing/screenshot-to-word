@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 from typing import Any, Optional
 
 from PySide6.QtCore import QTimer, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QPixmap
+from PySide6.QtGui import QAction, QDesktopServices, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QFileDialog,
     QFrame,
@@ -25,6 +27,7 @@ from qt_app.ui.log_view import LogView
 from qt_app.ui.icons import app_icon, symbol
 from qt_app.ui.preferences import Preferences
 from qt_app.ui.settings_dialog import SettingsDialog
+from qt_app.ui.style import APP_QSS, DARK_QSS
 from qt_app.version import VERSION_LABEL
 
 GITHUB_URL = "https://github.com/DavisDing/screenshot-to-word"
@@ -80,7 +83,7 @@ class MainWindow(QMainWindow):
         version.setObjectName("Caption")
         header.addWidget(version)
         header.addStretch()
-        github = QPushButton(symbol("github", "#4c5564"), " GitHub")
+        self.github_btn = github = QPushButton(symbol("github", "#4c5564"), " GitHub")
         github.setObjectName("ToolbarButton")
         github.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(GITHUB_URL)))
         header.addWidget(github)
@@ -88,6 +91,17 @@ class MainWindow(QMainWindow):
         self.settings_btn.setObjectName("ToolbarButton")
         self.settings_btn.clicked.connect(self.open_settings)
         header.addWidget(self.settings_btn)
+        if sys.platform == "darwin":
+            # Let Cocoa place Settings in the application menu. Qt maps Ctrl to Command.
+            settings = QAction("设置…", self)
+            settings.setMenuRole(QAction.MenuRole.PreferencesRole)
+            settings.setShortcut(QKeySequence("Ctrl+,"))
+            settings.triggered.connect(self.open_settings)
+            if QApplication.platformName() == "cocoa":
+                self.menuBar().addMenu("应用").addAction(settings)
+            else:
+                self.addAction(settings)
+            self.settings_btn.setToolTip("设置  ⌘,")
         main.addLayout(header)
 
         self.workspace = QWidget()
@@ -146,6 +160,14 @@ class MainWindow(QMainWindow):
         main.addWidget(self.log_view, 1)
         self.start_btn.setFocus()
 
+    def apply_appearance(self, scheme):
+        dark = scheme == Qt.ColorScheme.Dark
+        QApplication.instance().setStyleSheet(DARK_QSS if dark else APP_QSS)
+        ink = "#d5d9e3" if dark else "#303846"
+        self.settings_btn.setIcon(symbol("settings", ink))
+        self.github_btn.setIcon(symbol("github", ink))
+        self.log_view.set_dark(dark)
+
     def _refresh_folders(self):
         source, target = self.prefs.folders(self.base_path)
         self.input_btn.set_path(source)
@@ -154,7 +176,11 @@ class MainWindow(QMainWindow):
             self.word_service.output_dir = target
 
     def open_settings(self):
+        if self.control_panel is not None:
+            return
         dialog = SettingsDialog(self.prefs, self.settings_path, self)
+        if sys.platform == "darwin":
+            dialog.setWindowModality(Qt.WindowModality.WindowModal)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.prefs = dialog.prefs
             self._refresh_folders()
@@ -237,7 +263,6 @@ class MainWindow(QMainWindow):
             self.logger.log("[完成] 没有待执行用例")
             return
 
-        from PySide6.QtWidgets import QApplication
         from qt_app.ui.control_window import ControlWindow
 
         # 执行期间会出现“主窗口隐藏 + 标注窗口刚关闭”的瞬间；禁止 Qt 因最后窗口关闭而退出。
@@ -261,7 +286,6 @@ class MainWindow(QMainWindow):
         self.control_panel.show()
 
     def _restore_after_control_panel(self, *_args) -> None:
-        from PySide6.QtWidgets import QApplication
 
         self.control_panel = None
         self.setWindowOpacity(1.0)

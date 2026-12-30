@@ -33,7 +33,7 @@ class BundleChecksTests(unittest.TestCase):
             icon.load()
 
     def paths(self, platform: str) -> list[str]:
-        prefix = "_internal/" if platform == "win32" else "Contents/Resources/"
+        prefix = "Contents/Resources/" if platform == "darwin" else "_internal/"
         paths = [prefix + name for name in (
             "icon.ico", "assets/icon.png", "assets/hero.png", "assets/chevron-down.svg",
             "docx/templates/default.docx",
@@ -46,6 +46,9 @@ class BundleChecksTests(unittest.TestCase):
         plugins = ("platforms/qwindows.dll", "imageformats/qsvg.dll") if platform == "win32" else (
             "platforms/libqcocoa.dylib", "imageformats/libqsvg.dylib",
         )
+        if platform == "linux":
+            paths.append(prefix + "PySide6/QtDBus.abi3.so")
+            plugins = ("platforms/libqxcb.so", "platforms/libqwayland-generic.so", "imageformats/libqsvg.so")
         paths.extend(prefix + "PySide6/Qt/plugins/" + name for name in plugins)
         return paths
 
@@ -53,6 +56,16 @@ class BundleChecksTests(unittest.TestCase):
         for platform in ("win32", "darwin"):
             with self.subTest(platform=platform):
                 self.assertEqual(check_contents(self.paths(platform), REQUIRED_MODULES, platform), [])
+
+    def test_linux_requires_portal_and_both_display_plugins(self):
+        paths = self.paths("linux")
+        modules = REQUIRED_MODULES | {"qt_app.services.portal"}
+        self.assertEqual(check_contents(paths, modules, "linux"), [])
+        self.assertIn("Missing bundled module: qt_app.services.portal",
+                      check_contents(paths, REQUIRED_MODULES, "linux"))
+        for missing in ("libqwayland-generic.so", "libqxcb.so", "libqsvg.so", "QtDBus.abi3.so"):
+            with self.subTest(missing=missing):
+                self.assertTrue(check_contents([p for p in paths if not p.endswith(missing)], modules, "linux"))
 
     def test_missing_runtime_resources_or_plugins_fail(self):
         for missing in ("hero.png", "chevron-down.svg", "default.docx", "qwindows.dll", "qsvg.dll", "Shiboken.pyd"):

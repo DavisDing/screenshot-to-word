@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from qt_app.models.test_case import TestItem
+from qt_app.services.screenshot_service import CaptureCancelled
 from qt_app.ui.annotator_window import AnnotatorWindow
 from qt_app.ui.icons import app_icon, symbol
 from qt_app.ui.preferences import PORTABLE, Preferences, shortcut_text
@@ -264,6 +265,10 @@ class ControlWindow(QDialog):
         self._keep_owner_hidden()
         try:
             image_path = self.screenshot_service.capture_fullscreen(item.case_name)
+        except CaptureCancelled:
+            self.logger.log("[截图] 已取消系统截图")
+            self._restore_panel()
+            return
         except Exception as exc:
             self.logger.log(f"[错误] 截图失败：{exc}")
             self._restore_panel()

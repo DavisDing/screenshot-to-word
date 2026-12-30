@@ -20,8 +20,8 @@
 
 ## 运行环境
 
-- 正式打包使用 Python 3.14.11，CI 同时用 Python 3.15.3 做兼容性构建。
-- Windows 或 macOS
+- Windows、macOS 使用 Python 3.14.11，CI 同时用 Python 3.15.3 做兼容性构建。
+- 信创 Linux 目标为统信 UOS、银河麒麟桌面版的 Debian 系系统（amd64、arm64），安装包基线为 glibc 2.31。Linux 单独使用 Python 3.12 与 PySide6 6.8.0.1，以匹配两种 CPU 的 Qt 二进制包。具体系统版本和芯片仍需实机验收。
 
 [requirements.txt](requirements.txt) 固定了 PySide6、openpyxl、python-docx、Pillow、lxml、PyInstaller 和 pyinstaller-hooks-contrib 的版本。
 
@@ -31,9 +31,34 @@
 
 Windows 安装向导允许选择安装目录，首次安装默认使用 `%LOCALAPPDATA%\Programs\DesktopTestTool`。也可选择当前用户可写的目录，例如 `D:\Apps\DesktopTestTool`。Windows 版的设置、日志和临时截图保存在安装目录下。Excel 输入和 Word 输出文件夹默认也在该目录下，可以在应用内分别更改。更换安装位置不会自动迁移原目录中的数据。
 
+### macOS
+
+将 `DesktopTestTool.app` 拖入“应用程序”。按 `⌘,` 或从应用菜单打开设置。主窗口、设置及日志跟随系统浅色和深色外观。安装版数据位于 `~/Documents/Screenshot To Word`，日志位于 `~/Library/Logs/Screenshot To Word`，临时截图位于 `~/Library/Caches/Screenshot To Word/Temp`。
+
+### 统信 UOS 与银河麒麟
+
+先用 `dpkg --print-architecture` 检查系统架构，用 `getconf GNU_LIBC_VERSION` 检查 glibc。需使用支持 .deb 的桌面系统，glibc 至少为 2.31。更旧的系统、RPM 系统和龙芯 LoongArch 不在这两个包的适用范围内。不要为安装应用而手动替换系统 libc。
+
+| 系统架构 | 安装包 |
+| --- | --- |
+| amd64（x86_64） | `DesktopTestTool-linux-amd64.deb` |
+| arm64（aarch64，含飞腾、鲲鹏） | `DesktopTestTool-linux-arm64.deb` |
+
+下载对应的安装包后，使用系统软件安装器打开，或在下载目录执行以下命令。安装需要管理员权限，启动和日常使用无需管理员权限。
+
+```bash
+sudo apt install "./DesktopTestTool-linux-$(dpkg --print-architecture).deb"
+```
+
+从应用菜单启动“截图测试报告”，或执行 `/opt/screenshot-to-word/DesktopTestTool`。安装包包含 Python 和 Qt，系统库由包管理器解析。内网环境需提前准备系统依赖和中文字体。卸载可用 `sudo apt remove screenshot-to-word`，用户数据保留。
+
+- 默认设置、输入和输出位于 `~/.local/share/screenshot-to-word/`，日志在 `~/.local/state/screenshot-to-word/logs/`，临时截图在 `~/.cache/screenshot-to-word/Temp/`。分别遵循绝对路径形式的 `XDG_DATA_HOME`、`XDG_STATE_HOME` 和 `XDG_CACHE_HOME`。可在设置中单独选择输入输出目录。
+- X11 直接截取主屏幕。Wayland 和 Wayland 会话中的 XWayland 使用系统截图授权，需要 `xdg-desktop-portal` 和支持截图的桌面后端。取消授权会返回当前用例，无法授权时可改用 X11 会话。截图范围和悬浮窗位置由桌面环境控制。
+- 系统截图服务可能在图片目录保留未标注的原图。应用仅清理自己的临时副本，请按本机数据管理要求处理系统原图。
+
 ### 从源码启动
 
-在项目目录激活使用 Python 3.14.11 创建的虚拟环境，先核对解释器，再安装依赖并启动应用。
+在项目目录激活使用 Python 3.14.11（Linux 使用 3.12）创建的虚拟环境，先核对解释器，再安装依赖并启动应用。
 
 ```bash
 python --version
@@ -191,7 +216,7 @@ python -m unittest discover -s tests -p 'test_*.py' -v
 
 ## 本地打包与体积控制
 
-两端共用 `DesktopTestTool.spec`，通过 PyInstaller 官方 hooks 按需收集依赖，排除当前业务未使用的 WebEngine、QML/Quick、3D 和多媒体模块。保留完整 PySide6 安装依赖，不切换 Essentials，也不在成品目录中批量删除动态库。Pillow、Qt 平台插件、SVG、shiboken6、运行时辅助模块及 Word 默认模板必须保留。
+三端共用 `DesktopTestTool.spec`，通过 PyInstaller 官方 hooks 按需收集依赖，排除当前业务未使用的 WebEngine、QML/Quick、3D 和多媒体模块。保留完整 PySide6 安装依赖，不切换 Essentials，也不在成品目录中批量删除动态库。Pillow、Qt 平台插件、SVG、shiboken6、运行时辅助模块及 Word 默认模板必须保留。
 
 `pyinstaller_hooks/hook-PySide6.QtGui.py` 复用官方 QtGui 收集逻辑，只在依赖扫描前排除未使用的 Qt 虚拟键盘插件，避免它重新带入 QML/Quick。系统原生输入法相关组件和图像插件继续保留。
 
@@ -210,16 +235,19 @@ python -m PyInstaller --noconfirm --clean DesktopTestTool.spec
 python scripts/check_bundle.py dist/DesktopTestTool.app
 ```
 
-成品检查会读取实际打包的 Python 模块索引和文件列表：缺少延迟加载服务、Pillow、运行时辅助模块、必要 Qt 扩展/插件或文档资源，以及重新带入上述大型 Qt 模块时均报错。它不启动 GUI，不能替代两端原生验收。
+Linux 在对应 CPU 的临时 Docker 容器内执行 `scripts/build_linux.sh`，使用流程见 `.github/workflows/build.yml` 的 `linux` 任务。脚本会安装系统依赖、创建测试账号并安装成品，仅在一次性容器里运行。打包前后均校验目标架构，检查 X11、Wayland、SVG、QtDBus 和截图模块。
+
+成品检查会读取实际打包的 Python 模块索引和文件列表：缺少延迟加载服务、Pillow、运行时辅助模块、必要 Qt 扩展/插件或文档资源，以及重新带入上述大型 Qt 模块时均报错。它不启动 GUI，不能替代三端原生验收。
 
 发布前仍需验证：启动和文件选择、SVG 箭头、中文文字、截图权限与 F8、标注/PNG 保存、Word 新建与追加，以及 `.xlsx`/`.xlsm` 回写时保留宏和已有图片。包大小应以对应提交的实际产物为准。
 
 ## CI 与发布
 
 - 分支推送、Pull Request 和手动运行都会在 Windows 和 macOS 上分别用两个 Python 版本安装依赖、运行测试、打包并检查成品。只有 Python 3.14.11 上传 ZIP，四组构建全部通过后才生成 Windows 安装包。
+- Linux 在 amd64 和 arm64 原生 runner 上独立构建两个 .deb。安装后以普通账号在 Xvfb 中验证窗口启动和 X11 抓屏，并用隔离 D-Bus 会话模拟截图后端。该检查不能替代 UOS、银河麒麟实机截图授权、中文输入法、缩放和窗口置顶验收。
 - 两端 ZIP 构建通过后，独立任务会复用同一次运行的 Windows ZIP，在 Windows runner 临时目录下载 Inno Setup 7.1.1 x64，校验 SHA-256 和数字签名，安装后核对编译器版本，再生成 `DesktopTestTool-windows-setup.exe`。工作流会静默安装到默认目录和含空格的自定义目录，检查默认安装文件的一致性和自定义安装后的开始菜单快捷方式。可在该次运行的 Artifacts 下载 `DesktopTestTool-windows-installer`，解压后运行 EXE。
 - 发布入口有两种：推送 `v0.0.37` 这样的版本标签；或在 Actions → Build Desktop Apps and Release → Run workflow 选择默认分支，并填写 `release_tag`（例如 `v0.0.37`）。手动输入留空时只构建 artifacts。版本号支持 `v1.0.0-rc.1` 形式的预发布后缀。
-- Release 等待两端 ZIP 和 Windows EXE 安装包验证、上传成功后，将三个文件一起发布，并附带覆盖三个文件的 `SHA256SUMS.txt`。手动发布会在构建的精确提交上创建指定标签；若同名标签指向其他提交则失败，避免把不同提交的包挂到同一版本。请为新版本使用未发布过的版本号。
+- Release 等待 Windows 和 macOS 的 ZIP、Windows EXE 以及两个 Linux DEB 验证、上传成功后，将五个文件一起发布，并附带覆盖五个文件的 `SHA256SUMS.txt`。手动发布会在构建的精确提交上创建指定标签；若同名标签指向其他提交则失败，避免把不同提交的包挂到同一版本。请为新版本使用未发布过的版本号。
 - 正式构建的应用版本与 Release 标签一致，其他构建使用 `dev-<提交短 SHA>`。工作流不会为普通分支推送自动生成版本号。
 - 构建后先执行成品模块与资源检查，通过后才压缩、上传 artifact；检查失败会阻止发布。
 

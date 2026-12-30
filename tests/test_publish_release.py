@@ -16,6 +16,8 @@ PACKAGES = (
     "DesktopTestTool-windows-setup.exe",
     "DesktopTestTool-windows.zip",
     "DesktopTestTool-macos.zip",
+    "DesktopTestTool-linux-amd64.deb",
+    "DesktopTestTool-linux-arm64.deb",
 )
 
 

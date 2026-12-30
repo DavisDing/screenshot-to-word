@@ -41,22 +41,22 @@ def main() -> int:
         from qt_app.services.logger import AppLogger
         from qt_app.ui.icons import app_icon
         from qt_app.ui.main_window import MainWindow
-        from qt_app.ui.style import APP_QSS
     except Exception as exc:  # Dependency/import problems should be diagnosable after packaging.
         crash_path = write_crash_log(base_path, exc)
         print(f"启动失败，请检查依赖或打包配置。详情见：{crash_path}", file=sys.stderr)
         return 1
 
     app = QApplication(sys.argv)
-    if sys.platform == "win32":
-        # Use one set of control metrics and focus rings across Windows themes.
+    if sys.platform in ("win32", "linux"):
+        # Use one set of control metrics and focus rings across desktop themes.
         app.setStyle("Fusion")
+    if sys.platform == "linux":
+        app.setDesktopFileName("screenshot-to-word")
     app.setApplicationName(APP_TITLE)
     app.setApplicationVersion(APP_VERSION)
     icon = app_icon()
     if not icon.isNull():
         app.setWindowIcon(icon)
-    app.setStyleSheet(APP_QSS)
     logger = AppLogger(get_log_dir(base_path) / "output.log")
 
     def report_unhandled(exc_type, exc_value, exc_traceback) -> None:
@@ -72,6 +72,8 @@ def main() -> int:
 
     try:
         window = MainWindow(base_path, logger)
+        app.styleHints().colorSchemeChanged.connect(window.apply_appearance)
+        window.apply_appearance(app.styleHints().colorScheme())
         window.show()
         return app.exec()
     except Exception as exc:

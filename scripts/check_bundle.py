@@ -7,6 +7,16 @@ import re
 import sys
 
 
+PLUGINS = {
+    "win32": ("qwindows.dll", "qsvg.dll"),
+    "darwin": ("libqcocoa.dylib", "libqsvg.dylib"),
+    "linux": ("libqxcb.so", "libqwayland-generic.so", "libqsvg.so"),
+}
+EXECUTABLES = {
+    "win32": "DesktopTestTool.exe",
+    "darwin": "Contents/MacOS/DesktopTestTool",
+    "linux": "DesktopTestTool",
+}
 REQUIRED_MODULES = {
     "qt_app.services.excel_service",
     "qt_app.services.word_service",
@@ -49,6 +59,10 @@ def check_contents(paths: list[str], modules: set[str], platform: str) -> list[s
         "PySide6/QtCore", "PySide6/QtGui", "PySide6/QtWidgets", "PySide6/QtSvg",
         "shiboken6/Shiboken", "lxml/etree",
     }
+    required = REQUIRED_MODULES.copy()
+    if platform == "linux":
+        extensions.add("PySide6/QtDBus")
+        required.add("qt_app.services.portal")
     for extension in sorted(extensions):
         prefix = extension.lower() + "."
         if not any(
@@ -58,11 +72,10 @@ def check_contents(paths: list[str], modules: set[str], platform: str) -> list[s
         ):
             errors.append(f"Missing extension: {extension}")
 
-    plugins = ("qwindows.dll", "qsvg.dll") if platform == "win32" else ("libqcocoa.dylib", "libqsvg.dylib")
-    for plugin in plugins:
+    for plugin in PLUGINS[platform]:
         if not any(path.endswith("/" + plugin) for path in normalized):
             errors.append(f"Missing Qt plugin: {plugin}")
-    for module in sorted(REQUIRED_MODULES - modules):
+    for module in sorted(required - modules):
         errors.append(f"Missing bundled module: {module}")
     unused = [path for path in normalized if UNUSED_QT_STACKS.search(path) or "/qml/" in path]
     if unused:
@@ -75,8 +88,8 @@ def main() -> int:
     parser.add_argument("bundle", type=Path, help="onedir directory or macOS .app")
     args = parser.parse_args()
     root = args.bundle.resolve()
-    if sys.platform not in {"win32", "darwin"}:
-        parser.error("Run on Windows or macOS, matching the built bundle")
+    if sys.platform not in EXECUTABLES:
+        parser.error("Run on Windows, macOS or Linux, matching the built bundle")
     if not root.is_dir():
         parser.error(f"Bundle directory does not exist: {root}")
 
@@ -84,7 +97,7 @@ def main() -> int:
     # that delayed service imports made it into the executable.
     from PyInstaller.archive.readers import CArchiveReader
 
-    executable = root / ("Contents/MacOS/DesktopTestTool" if sys.platform == "darwin" else "DesktopTestTool.exe")
+    executable = root / EXECUTABLES[sys.platform]
     archive = CArchiveReader(str(executable))
     pyz_name = next(name for name in archive.toc if name.endswith(".pyz"))
     modules = set(archive.open_embedded_archive(pyz_name).toc)
