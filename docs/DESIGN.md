@@ -1,68 +1,81 @@
-# GitHub Actions 打包阻塞修复
+# Screenshot To Word 实现设计
 
-日期：2026-10-25。基线提交：d290fd23b26424292457d39f761882b153d304f4。
+[需求与验收](REQUIREMENT.md) · [开发与构建](AI_CONTEXT.md) · [历史打包记录](history/packaging.md)
 
-## 目标与边界
+## 运行结构
 
-恢复 Windows/macOS 的 smoke、完整回归、PyInstaller 构建及 artifact 上传。沿用现有 UI、依赖与打包 spec；本次不更改业务规则、不发布 Release。仓库没有 AGENTS.md、AI_CONTEXT.md 或 REQUIREMENT.md，本设计以用户确认的任务与当前配置为依据。
+应用是单进程 PySide6 桌面客户端。执行队列保存在内存中，执行进度来自所选工作簿，报告和偏好分别写入 DOCX 和 JSON。主流程不依赖后端、数据库或 Office 自动化接口。
 
-## 已核实的问题
+```mermaid
+flowchart TD
+    A[主窗口] --> B[选择工作簿]
+    B --> C[逐表预览与确认映射]
+    C -->|取消或无待办| A
+    C -->|全部确认且有待办| D[悬浮执行面板]
+    D -->|隐藏面板| E[系统截图与标注]
+    E -->|取消| D
+    E -->|保存| F[检查工作簿]
+    F --> G[写入 Word]
+    G --> H[回写 Excel]
+    F -->|失败| I[保留图片和操作编号]
+    G -->|失败| I
+    H -->|失败| I
+    I -->|重试保存| F
+    H -->|成功| J[启用下一条]
+    J -->|下一条| K{还有待办}
+    D -->|跳过| K
+    K -->|有| D
+    K -->|无| A
+    D -->|结束| A
+```
 
-- Actions #108（40182863307）的 Windows job 121137464451 在 smoke 临时目录清理时触发 WinError 32，output.log 的 RotatingFileHandler 仍持有打开的文件。
-- Actions #107（40174218570）的 Windows job 121111339449 在并发保存测试中触发 WinError 5：测试在 ZIP 复制过程中替换打开的源文件，不能在 Windows 上按预期到达并发修改检查。源保存实现本身是在关闭 ZIP 句柄后替换。
-- 新增同名跨表 Qt 测试调用最后一项的 finish_current，会打开模态完成提示框，没有模拟该调用，offscreen 测试仍会进入嵌套事件循环。#108 macOS 在查询时停留回归步骤；该原因由代码定位，尚未获取已完成的 macOS job 日志证明。
+[程序入口](../main.py) 创建数据目录、设置工作目录和异常钩子。Windows 和 Linux 使用 Qt Fusion，macOS 使用平台样式。系统外观变化由主窗口分发给应用样式和日志颜色。macOS 额外注册应用菜单设置动作。
 
-## 修改入口与职责
+[主窗口](../qt_app/ui/main_window.py) 在用户首次选择 Excel 时初始化截图、报告和 Excel 服务，之后复用。每次选择前检查目录。执行期间禁用关闭最后窗口自动退出，保持主窗口隐藏，面板结束后再恢复。设置在主窗口修改，执行中不能通过应用菜单改动当前目录。
 
-1. AppLogger.close 明确终止实例，并保持重复调用安全。关闭后的 log 不重开文件。main 在事件循环退出或启动失败收尾时恢复异常钩子、移除 UI sink、关闭日志。
-2. smoke 使用 ExitStack 注册服务与日志释放，退出顺序先释放服务、再日志、最后删除临时目录。Qt 测试也明确关闭 logger 并在清理窗口后释放 UI sink。
-3. 并发保存测试把外部替换注入到 ZIP 句柄关闭后的 stat 检查前。仍断言外部文件保留、内存未误标、临时文件被清理且重试成功；不跳过 Windows 测试、不放宽异常断言。
-4. Qt 自动化测试模拟信息提示框，意外错误框直接使测试失败。业务提示框及 UI 保持原样。
-5. workflow 为回归步骤设置 5 分钟、构建 job 设置 30 分钟上限，失败仍阻止打包与发布，避免无人确认的对话框长期占用 runner。
+## 工作簿解析
 
-## 验收与剩余风险
+[ExcelService](../qt_app/services/excel_service.py) 通过 openpyxl 读取工作簿。[字段规则](../utils/excel_schema.py) 统一维护字段、别名和列冲突校验。
 
-- 本地运行 logger 生命周期及轮转回归、Excel 并发故障注入、Qt 跨表与失败重试流程、全部 unittest、smoke、编译和 diff 检查。
-- 原生 Windows 文件锁最终需由修复提交上的 Actions 证明；macOS 本地通过不能替代 Windows runner 结果。
-- 两个平台均须通过同一修复提交的测试、成品检查、压缩、上传，才能声称远程打包恢复。
-- 不把普通分支构建的 release skipped 当作故障；发布仍只由版本标签或显式手动 release_tag 触发。
-- 截图权限、F8、原生标注等 UI 验收不在本次自动化修复范围；本次无视觉布局变更。
+1. `preview_all` 依次处理有非空值的表。对前 15 行中至少有两个非空值的候选行计分，每个非空值计 1 分，每种精确匹配的已知列名或别名加 5 分。同分选在先的行，无候选时从第 1 行开始。
+2. 空列名使用列号占位，重名追加列号消歧。列建议基于原始表头，归一化后优先精确匹配。只读字段可采用唯一的部分匹配，写入字段必须唯一精确匹配。映射窗口从表头后最多五行提取前三个非空样例。
+3. `load_all` 重新打开工作簿，核对非空表集合和加载前后文件签名。各表独立检查映射、公式影响范围及结果列合并，再生成 [TestItem](../qt_app/models/test_case.py)。字段不能复用同一列，执行项携带原表名和原行号。
+4. 按映射列的最后有效行限定扫描范围。先跳过无业务内容的行，再解析名称与验证点的合并来源及上文，最后判断本行执行状态。表间不共享继承值。
 
-长期上下文建议：未来建立 AI_CONTEXT.md 时记录 logger 生命周期、自动化测试不能等待模态对话框、Windows 并发文件操作边界与现有打包入口，勿将本次未执行的远程验收写成已通过事实。
+## 截图与标注
 
-## 本轮本地验证
+[执行面板](../qt_app/ui/control_window.py) 隐藏后等待 450 毫秒再发起截图。每次使用唯一的临时 PNG 路径，同名用例不会共用图片。
 
-隔离环境 `/private/tmp/s2w-packaging-20261025` 按 requirements 安装独立依赖后，完整 50 项 unittest 通过（含 4 项 Qt offscreen 流程）；服务 smoke、compileall、git diff --check 通过。PyInstaller 6.22.3 / PySide6 6.12.0 的本地 macOS arm64 构建通过，check_bundle 检查通过（284 个文件入口，108.31 MiB 唯一文件字节）。产物位于 `/private/tmp/s2w-packaging-20261025-artifacts`，未创建项目 dist。原生 Windows Actions、远程上传与真实截图验收仍需单独核实，本地构建通过不代表远程已恢复。
+- [ScreenshotService](../qt_app/services/screenshot_service.py) 使用 Qt 主屏截图。Linux 的 Wayland 插件及 Wayland 会话中的 xcb 客户端改走 [Portal](../qt_app/services/portal.py)。
+- Portal 先订阅 D-Bus 响应再发起请求。方法调用超时为 10 秒，等待授权响应默认 90 秒。超时请求关闭，退出时移除订阅。只读取本地绝对路径指向的 PNG，将图像另存到应用的临时文件。取消返回面板，拒绝或返回无效数据时提示错误。
+- [编辑窗口](../qt_app/ui/annotator_window.py) 管理工具、属性和快捷键。[画布](../qt_app/ui/annotation_canvas.py) 管理图像坐标、选区、裁剪与历史。[渲染层](../qt_app/ui/annotation_render.py) 先将实色遮挡写到采样图，再做像素化、模糊和放大等效果，最后再次覆盖实色区域。
+- 预览和保存都使用画布的合成输出。保存通过 `QSaveFile` 写回临时 PNG，Word 只接收处理后的图片。取消或离开当前项时尝试删除受管临时图。异常退出可能残留，初始化截图服务时才执行过期清理。
 
-## 2026-12-17 依赖与打包升级
+## 两份文件的保存边界
 
-以提交 `934df51` 的 Actions #119 为升级前基线。原清单只给出下限，表中列出两端实际解析的版本。最新版本按本次核对的稳定发行版记录。范围包括直接导入的库、构建工具和工作流引用。沿用现有界面、报告格式、安装位置和发布触发条件。
+### 顺序和并发
 
-| 组件 | 升级前 | 最新稳定版 | 本次选择和影响 |
-| --- | --- | --- | --- |
-| Python | 3.12.10 | 3.15.3 | 以本机已有的 3.14.11 正式打包，3.15.3 另做兼容性构建。检查延迟求值注解、UTF-8 默认编码和二进制扩展。 |
-| PySide6 / shiboken6 | 6.12.1 | 6.12.1 | 固定完整 PySide6，由它约束 shiboken6。用离屏操作验证缩放坐标、裁剪后标注、PNG、SVG 和应用图标。 |
-| Pillow | 13.0.0 | 13.0.0 | 保留图像解码修复。按内容读取根目录的 PNG 格式 icon.ico，关闭源文件后生成十种 PNG，隔离并自动清理 iconset。 |
-| lxml | 6.2.1 | 6.2.1 | 包含 6.2.0 解析器回归修复。ExcelService 直接使用 etree，改为显式依赖，继续禁止实体展开和外部网络请求。 |
-| openpyxl | 3.1.5 | 3.1.5 | 保留稀疏工作表的 `_cells` 扫描，通过远端格式尾行、合并区域、宏、图片和并发保存回归约束私有 API。 |
-| python-docx | 1.2.0 | 1.2.0 | 保留段落定位及 `_inline.docPr` 图片标记，验证跨次追加、去重和并发写入。 |
-| PyInstaller | 6.22.3 | 6.22.3 | 用当前解释器执行 `python -m PyInstaller`，沿用两端共用的 spec 和真实成品检查。 |
-| pyinstaller-hooks-contrib | 2026.11 | 2026.11 | 固定收集规则。应用保留 SVG、图像和 Word 模板，继续排除未使用的 WebEngine 等模块。 |
-| setuptools | 84.2.1 | 84.2.1 | PyInstaller 间接依赖，保留解析方式，由 pip list 记录实际版本。 |
-| pip | 26.3 | 26.3.1 | 修复部分 wheel 安装问题。由 setup-python 指定版本，安装后运行 pip check。 |
-| actions/checkout | v4 | v7.0.1 | 使用 Node 24。发布仍检出指定 SHA 和完整标签历史。 |
-| actions/setup-python | v5 | v7.1.0 | 使用 Node 24。按矩阵选择标准 CPython 和 pip。 |
-| actions/upload-artifact | v4 | v7.0.2 | 使用 Node 24。保留默认归档和各平台产物名称，避免两个解释器重复上传。 |
-| actions/download-artifact | v4 | v8.0.2 | 使用 Node 24。默认解开外层归档，摘要不一致时失败，内层 ZIP 交给安装器及发布任务。 |
-| Inno Setup | 6.7.1 | 7.1.1 | Windows runner 使用指定的 x64 编译器，显式生成 x64 安装器。保留当前用户安装、文件哈希比对和开始菜单快捷方式检查。 |
+| 顺序 | 处理 | 失败时的结果 |
+| --- | --- | --- |
+| 1 | 在工作簿旁取得 `.s2w-*.lock` 的系统文件锁，校验加载时的工作簿状态 | 锁被占用或发现映射数据变化时停止，本次尚未写 Word |
+| 2 | 在输出目录锁 `.screenshot-to-word.lock` 保护下定位报告、插图并持久化 | Word 未完成时不向 Excel 写入成功状态 |
+| 3 | 再次校验工作簿，更新对应工作表 XML，通过同目录临时副本替换 Excel | Word 可能已提交。明确提示报告路径，保留图片和操作编号供重试 |
+| 4 | 更新内存状态和工作簿快照，面板允许前进 | 前进或结束时清理已保存项的临时截图 |
 
-版本依据为 Python 官方发布记录、PyPI 元数据、各 Action 发行标签的 action.yml 和微软 winget 的 JRSoftware.InnoSetup.7 x64 清单。requirements.txt 固定直接依赖和打包 hooks，间接依赖仍由 pip 解析。升级 Inno Setup 时同步核对版本、下载地址和 SHA-256。
+锁由应用实例协作使用，锁文件可保留在目录中。外部编辑器不会自动遵守它们。工作簿文件签名包括设备、文件编号、大小和修改时间。签名变化时重新比较各表映射列、数据及相关合并结构。允许无关字段变动，制备副本时使用磁盘当前内容。替换前再次校验签名以降低覆盖外部修改的风险。
 
-**验收条件**
+Excel 回写按工作表关系定位 XML，只改目标单元格。其余 ZIP 部件流式复制并重新压缩，保留部件的解压内容。这样可连续保留图片和 VBA。先关闭源文件句柄，再替换工作簿，避免在 Windows 上持有待替换文件。
 
-- Windows 和 macOS 各自用两套 Python 执行依赖检查、冒烟、回归、打包和 scripts/check_bundle.py。四组全部通过后，安装器任务复用 3.14.11 的 Windows ZIP。任一兼容性构建失败都会阻止安装器和发布。
-- 在执行下载的 Inno Setup 前校验哈希和 Authenticode 签名，编译前通过 ISCC --version 核对版本。校验失败立即停止。只让发布任务使用两个 ZIP 和一个安装器。
-- 本机离屏测试只涵盖自动化流程。仍需在同一提交上验证完整依赖、两端原生产物、Windows 静默安装与文件一致性。截图权限、真实 F8 和原生输入法需单独验收。
-本地验证记录（2026-12-17）：Python 3.14.11 编译、服务冒烟、62 项测试和工作流 YAML 静态检查通过。离线环境使用 PySide6 6.12.1 的绘图相关模块、openpyxl 3.1.5、python-docx 1.2.0、Pillow 12.3.0、lxml 6.1.3 和 pip 26.3。缺少 PySide6 的 PDF 与 WebEngine 包，pip check 未通过。十张 PNG 尺寸符合要求，iconutil 报 Invalid Iconset。目标版本组合、真实打包、远程 Actions 和原生交互尚未验证。
+### 报告身份与重试
 
-建议后续在 AI_CONTEXT.md 记录正式打包解释器、兼容性矩阵、依赖清单和成品检查入口。
+[WordService](../qt_app/services/word_service.py) 将工作表名和测试名称组合后计算摘要，保存在文档属性的 identifier 中。文件名从测试名称生成，识别大小写、Unicode 等价及截断导致的冲突。先寻找身份一致的已有报告，再选空闲文件名。首次创建通过同目录临时文件和硬链接避免覆盖刚出现的文件，更新时检查已有文件签名再替换。
+
+验证点使用独立段落样式 `ScreenshotCheckpoint`。追加时在下一个验证点前插入非空步骤段落、定宽截图及空段落，避免正文标题样式混淆。预览只以当前步骤生成近似版面。
+
+每次新保存创建唯一的操作编号，将编号写入 Word 图片描述。当前面板的“重试保存”复用该编号，在对应报告发现它时跳过重复插图并继续回写。编号只保留在本次执行状态和已写入的图片中。重新截图、退出后重开、移动报告或删除图片标记都可能使重试无法复用原记录。两份文件没有共同的回滚机制。
+
+## 设置与日志
+
+- [Preferences](../qt_app/ui/preferences.py) 在数据目录读写 `settings.json`。[设置窗口](../qt_app/ui/settings_dialog.py) 编辑草稿，校验快捷键、取值及文件夹后用 `QSaveFile` 提交。保存成功才替换主窗口偏好并更新已创建的 Word 服务输出目录。输出目录会试写临时文件，实际新建报告仍依赖硬链接支持。
+- [路径服务](../qt_app/services/paths.py) 分离只读打包资源与运行数据。目录位置见 [使用说明](../ReadMe.MD#常见问题)。主窗口入口打开目录，选择工作簿时仍以用户选中的真实文件作为回写对象。
+- [AppLogger](../qt_app/services/logger.py) 写入轮转日志，通过 Qt 信号向 [LogView](../qt_app/ui/log_view.py) 发送本次运行记录。界面筛选不改磁盘文件。退出时恢复异常钩子、解除界面回调并关闭文件句柄。
